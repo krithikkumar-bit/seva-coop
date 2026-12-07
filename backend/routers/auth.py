@@ -1,9 +1,5 @@
 """
 Auth router — rate-limited login/register, constant-time bcrypt passwords, revocable JWT tokens.
-
-Rate limits (per IP):
-  POST /api/auth/login    — 5 / minute & 30 / hour (brute-force protection)
-  POST /api/auth/register — 10 / hour              (account-creation spam protection)
 """
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -12,6 +8,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from audit import record_audit
 from database import get_db
 from ratelimit import limiter
 import models, schemas, security
@@ -22,18 +19,24 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 @router.post("/register", response_model=schemas.Token)
 @limiter.limit("10/hour")
 def register(request: Request, payload: schemas.WorkerCreate, db: Session = Depends(get_db)):
-    # role is validated to customer|worker by schema — no elevation to admin possible
     if (
         db.query(models.User).filter(func.lower(models.User.email) == payload.email).first()
         or db.query(models.User).filter(models.User.phone == payload.phone).first()
     ):
         raise HTTPException(400, "An account with this email or phone already exists.")
 
+    society_id = payload.society_id
     if payload.role == "worker":
         allowed = {s.name for s in db.query(models.Service).all()} | schemas.VALID_SKILLS
         for sk in payload.skills:
             if sk not in allowed:
                 raise HTTPException(422, f"Invalid skill '{sk}'")
+        if society_id is not None:
+            if not db.get(models.CooperativeSociety, society_id):
+                raise HTTPException(400, "Selected cooperative society not found")
+        else:
+            default_soc = db.query(models.CooperativeSociety).first()
+            society_id = default_soc.id if default_soc else None
 
     user = models.User(
         full_name=payload.full_name,
@@ -49,16 +52,34 @@ def register(request: Request, payload: schemas.WorkerCreate, db: Session = Depe
         if payload.role == "worker":
             db.add(models.WorkerProfile(
                 user_id=user.id,
+                society_id=society_id,
                 skills=",".join(payload.skills),
+                skill_level="Apprentice" if payload.experience_years < 3 else "Certified",
                 experience_years=payload.experience_years,
                 hourly_rate=payload.hourly_rate,
                 address=payload.address,
+                zone=payload.zone,
                 lat=payload.lat,
                 lng=payload.lng,
                 id_proof_no=payload.id_proof_no,
                 bio=payload.bio,
                 verification_status="pending",
             ))
+            db.add(models.WelfareRecord(
+                worker_id=user.id,
+                eshram_id=payload.eshram_id,
+                insurance_policy_no=f"COOP-INS-{user.id:05d}",
+                insurance_status="pending",
+            ))
+        record_audit(
+            db,
+            actor_id=user.id,
+            actor_role=user.role,
+            action="USER_REGISTERED",
+            target_type="user",
+            target_id=user.id,
+            detail=f"Registered {user.role} account ({user.language})",
+        )
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -82,7 +103,6 @@ def login(
 ):
     email = form.username.strip().lower()[:254]
     user = db.query(models.User).filter(func.lower(models.User.email) == email).first()
-    # Timing-safe: always execute bcrypt verification even when user does not exist
     candidate_hash = user.password_hash if user else security.DUMMY_PASSWORD_HASH
     password_ok = security.verify_password(form.password, candidate_hash)
     if not user or not password_ok:

@@ -1,12 +1,14 @@
+import datetime as dt
 import hashlib
 import hmac
 import os
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from audit import record_audit
 from database import get_db
 from ratelimit import limiter
 import models, schemas, security
@@ -17,7 +19,10 @@ except ImportError:
     razorpay = None
 
 router = APIRouter(prefix="/payments", tags=["payments"])
-COOP_FEE_PCT = 0.10  # 90% to worker (fair wage), 10% cooperative federation fund
+
+WORKER_WAGE_PCT = 0.90     # 90% direct payout to worker
+COOP_OPS_PCT = 0.05        # 5% cooperative society operational fee
+WELFARE_FUND_PCT = 0.05    # 5% worker welfare & social security reserve (total reserve = 10%)
 
 RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
 RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
@@ -42,6 +47,64 @@ def get_razorpay_client():
     if not is_razorpay_configured():
         return None
     return razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
+
+
+def _compute_split(db: Session, b: models.Booking, amount: float) -> tuple[float, float, float, int | None]:
+    prof = db.query(models.WorkerProfile).filter_by(user_id=b.worker_id).first() if b.worker_id else None
+    soc = prof.society if (prof and prof.society) else None
+    coop_pct = soc.coop_fee_pct if soc else COOP_OPS_PCT
+    welfare_pct = soc.welfare_rate_pct if soc else WELFARE_FUND_PCT
+    wage_pct = max(0.0, 1.0 - coop_pct - welfare_pct)
+
+    worker_wage = round(amount * wage_pct, 2)
+    coop_fee = round(amount * coop_pct, 2)
+    welfare_contribution = round(amount - worker_wage - coop_fee, 2)
+    return worker_wage, coop_fee, welfare_contribution, (soc.id if soc else None)
+
+
+def _record_ledger_and_welfare(
+    db: Session,
+    p: models.Payment,
+    b: models.Booking,
+    society_id: int | None,
+    worker_wage: float,
+    coop_fee: float,
+    welfare_contribution: float,
+    actor: models.User,
+):
+    db.add(models.LedgerEntry(
+        payment_id=p.id,
+        booking_id=b.id,
+        worker_id=b.worker_id,
+        society_id=society_id,
+        gross_amount=p.amount,
+        worker_wage=worker_wage,
+        coop_fee=coop_fee,
+        welfare_contribution=welfare_contribution,
+    ))
+    if b.worker_id:
+        wrec = db.query(models.WelfareRecord).filter_by(worker_id=b.worker_id).first()
+        if not wrec:
+            wrec = models.WelfareRecord(
+                worker_id=b.worker_id,
+                insurance_policy_no=f"COOP-INS-{b.worker_id:05d}",
+                insurance_status="active",
+                welfare_balance=0.0,
+            )
+            db.add(wrec)
+            db.flush()
+        wrec.welfare_balance = round((wrec.welfare_balance or 0.0) + welfare_contribution, 2)
+        wrec.last_contribution_at = dt.datetime.utcnow()
+
+    record_audit(
+        db,
+        actor_id=actor.id,
+        actor_role=actor.role,
+        action="PAYMENT_LEDGER_RECORDED",
+        target_type="payment",
+        target_id=p.invoice_no,
+        detail=f"Gross={p.amount}, wage={worker_wage}, coop={coop_fee}, welfare={welfare_contribution}",
+    )
 
 
 @router.get("/config")
@@ -80,7 +143,7 @@ def create_order(
     if is_razorpay_configured():
         try:
             client = get_razorpay_client()
-            order_data = {
+            order = client.order.create(data={
                 "amount": amount_paise,
                 "currency": "INR",
                 "receipt": f"rcpt_{b.code}",
@@ -89,8 +152,7 @@ def create_order(
                     "booking_code": b.code,
                     "service": b.service.name if b.service else "Service",
                 },
-            }
-            order = client.order.create(data=order_data)
+            })
             order_id = order["id"]
         except Exception:
             raise HTTPException(502, "Payment gateway unavailable. Please try again.")
@@ -139,7 +201,6 @@ def verify_payment(
     amount = b.final_cost if b.final_cost is not None else b.estimated_cost
     amount_paise = int(round(amount * 100))
 
-    # Verify cryptographic signature (live Razorpay secret OR server-signed mock HMAC)
     if is_razorpay_configured():
         msg = f"{payload.razorpay_order_id}|{payload.razorpay_payment_id}"
         expected_sig = hmac.new(
@@ -158,16 +219,23 @@ def verify_payment(
         expected_mock_sig = _sign_mock_order(payload.razorpay_order_id, b.id, amount_paise)
         if not hmac.compare_digest(expected_mock_sig, payload.razorpay_signature):
             raise HTTPException(400, "Mock payment verification failed: invalid signature")
+
+    wage, coop_fee, welfare_contrib, society_id = _compute_split(db, b, amount)
     p = models.Payment(
         booking_id=b.id,
         invoice_no=f"INV-{b.code}",
         amount=amount,
+        worker_wage=wage,
+        coop_fee=coop_fee,
+        welfare_contribution=welfare_contrib,
         method=payload.method or "razorpay",
         transaction_id=payload.razorpay_payment_id,
         status="PAID",
     )
     db.add(p)
     try:
+        db.flush()
+        _record_ledger_and_welfare(db, p, b, society_id, wage, coop_fee, welfare_contrib, user)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -180,8 +248,9 @@ def verify_payment(
         "amount": amount,
         "method": p.method,
         "transaction_id": p.transaction_id,
-        "worker_payout": round(amount * (1 - COOP_FEE_PCT), 2),
-        "coop_fee": round(amount * COOP_FEE_PCT, 2),
+        "worker_payout": wage,
+        "coop_fee": coop_fee,
+        "welfare_contribution": welfare_contrib,
     }
 
 
@@ -204,9 +273,20 @@ def pay(
         raise HTTPException(400, "Already paid")
 
     amount = b.final_cost if b.final_cost is not None else b.estimated_cost
-    p = models.Payment(booking_id=b.id, invoice_no=f"INV-{b.code}", amount=amount, method=payload.method)
+    wage, coop_fee, welfare_contrib, society_id = _compute_split(db, b, amount)
+    p = models.Payment(
+        booking_id=b.id,
+        invoice_no=f"INV-{b.code}",
+        amount=amount,
+        worker_wage=wage,
+        coop_fee=coop_fee,
+        welfare_contribution=welfare_contrib,
+        method=payload.method,
+    )
     db.add(p)
     try:
+        db.flush()
+        _record_ledger_and_welfare(db, p, b, society_id, wage, coop_fee, welfare_contrib, user)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -217,8 +297,9 @@ def pay(
         "invoice_no": p.invoice_no,
         "amount": amount,
         "method": p.method,
-        "worker_payout": round(amount * (1 - COOP_FEE_PCT), 2),
-        "coop_fee": round(amount * COOP_FEE_PCT, 2),
+        "worker_payout": wage,
+        "coop_fee": coop_fee,
+        "welfare_contribution": welfare_contrib,
     }
 
 
@@ -238,14 +319,18 @@ def invoice(
     p = db.query(models.Payment).filter_by(booking_id=b.id).first()
     if not p:
         raise HTTPException(404, "Invoice not generated yet")
+    wage = p.worker_wage if p.worker_wage else round(p.amount * WORKER_WAGE_PCT, 2)
+    coop_fee = p.coop_fee if p.coop_fee else round(p.amount * COOP_OPS_PCT, 2)
+    welfare = p.welfare_contribution if p.welfare_contribution else round(p.amount - wage - coop_fee, 2)
     return {
         "invoice_no": p.invoice_no,
         "paid_at": p.paid_at.isoformat(),
         "method": p.method,
         "transaction_id": p.transaction_id,
         "amount": p.amount,
-        "worker_payout": round(p.amount * 0.9, 2),
-        "coop_fee": round(p.amount * 0.1, 2),
+        "worker_payout": wage,
+        "coop_fee": coop_fee,
+        "welfare_contribution": welfare,
         "booking": {
             "code": b.code,
             "service": b.service.name if b.service else "Service",
@@ -254,6 +339,41 @@ def invoice(
             "worker": (wrk.full_name if b.worker_id and (wrk := db.get(models.User, b.worker_id)) else None),
         },
     }
+
+
+@router.get("/ledger")
+@limiter.limit("60/minute")
+def ledger(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    user: models.User = Depends(security.require_roles("worker", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Transparent 3-way split payment ledger (wage, coop fee, welfare contribution)."""
+    q = db.query(models.LedgerEntry)
+    if user.role == "worker":
+        q = q.filter(models.LedgerEntry.worker_id == user.id)
+    entries = q.order_by(models.LedgerEntry.created_at.desc()).limit(limit).all()
+    out = []
+    for e in entries:
+        b = db.get(models.Booking, e.booking_id)
+        p = db.get(models.Payment, e.payment_id)
+        soc = db.get(models.CooperativeSociety, e.society_id) if e.society_id else None
+        wrk = db.get(models.User, e.worker_id) if e.worker_id else None
+        out.append({
+            "id": e.id,
+            "invoice_no": p.invoice_no if p else f"INV-{e.booking_id}",
+            "booking_code": b.code if b else "",
+            "service": b.service.name if b and b.service else "Service",
+            "worker_name": wrk.full_name if wrk else None,
+            "society_name": soc.name if soc else None,
+            "gross_amount": e.gross_amount,
+            "worker_wage": e.worker_wage,
+            "coop_fee": e.coop_fee,
+            "welfare_contribution": e.welfare_contribution,
+            "created_at": e.created_at.isoformat(),
+        })
+    return out
 
 
 @router.get("/worker/earnings")
@@ -271,17 +391,23 @@ def earnings(
         .all()
     )
     total = sum(p.amount for p, _ in rows)
+    total_wage = sum((p.worker_wage or round(p.amount * WORKER_WAGE_PCT, 2)) for p, _ in rows)
+    total_coop = sum((p.coop_fee or round(p.amount * COOP_OPS_PCT, 2)) for p, _ in rows)
+    total_welfare = sum((p.welfare_contribution or round(p.amount * WELFARE_FUND_PCT, 2)) for p, _ in rows)
     return {
-        "total_earned": round(total * (1 - COOP_FEE_PCT), 2),
+        "total_earned": round(total_wage, 2),
         "gross": round(total, 2),
-        "coop_fee": round(total * COOP_FEE_PCT, 2),
+        "coop_fee": round(total_coop, 2),
+        "welfare_contribution": round(total_welfare, 2),
         "paid_jobs": len(rows),
         "items": [
             {
                 "invoice_no": p.invoice_no,
                 "amount": p.amount,
-                "payout": round(p.amount * 0.9, 2),
-                "service": b.service.name,
+                "payout": p.worker_wage or round(p.amount * WORKER_WAGE_PCT, 2),
+                "coop_fee": p.coop_fee or round(p.amount * COOP_OPS_PCT, 2),
+                "welfare_contribution": p.welfare_contribution or round(p.amount * WELFARE_FUND_PCT, 2),
+                "service": b.service.name if b.service else "Service",
                 "date": p.paid_at.isoformat()[:10],
             }
             for p, b in rows

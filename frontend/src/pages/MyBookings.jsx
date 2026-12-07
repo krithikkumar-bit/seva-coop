@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  AlertTriangle,
   CalendarPlus,
   CheckCircle2,
   ClipboardList,
   CreditCard,
+  KeyRound,
   Loader2,
   MapPin,
   ShieldCheck,
@@ -112,12 +114,19 @@ export default function MyBookings() {
   const [mockSimulator, setMockSimulator] = useState(null);
   const [stars, setStars] = useState(5);
   const [comment, setComment] = useState("");
+  const [grievances, setGrievances] = useState([]);
+  const [gCategory, setGCategory] = useState("quality");
+  const [gDesc, setGDesc] = useState("");
   const { setSceneData } = useSceneData();
 
-  const load = () =>
+  const load = () => {
     api.get("/bookings/mine")
       .then((r) => setBookings(r.data))
       .catch(() => setBookings([]));
+    api.get("/grievances")
+      .then((r) => setGrievances(Array.isArray(r.data) ? r.data : []))
+      .catch(() => {});
+  };
 
   useEffect(() => {
     load();
@@ -278,10 +287,38 @@ export default function MyBookings() {
     try {
       await api.post("/ratings", { booking_id: modal.booking.id, stars, comment });
       setModal(null);
-      toast("Thank you for your review!");
+      toast(tr("Thank you for your review!"));
       load();
     } catch (ex) {
       fail(ex, "Could not submit rating");
+    }
+  };
+
+  const submitGrievance = async () => {
+    try {
+      await api.post("/grievances", {
+        booking_id: modal.booking?.id || null,
+        category: gCategory,
+        description: gDesc,
+      });
+      setModal(null);
+      setGDesc("");
+      toast(tr("Grievance submitted to Cooperative Society"));
+      load();
+    } catch (ex) {
+      fail(ex, "Could not submit grievance");
+    }
+  };
+
+  const escalateGrievance = async (g) => {
+    try {
+      await api.post(`/grievances/${g.id}/escalate`, {
+        resolution_note: "Customer escalated unresolved society ticket to Federation Admin",
+      });
+      toast(tr("Grievance escalated to Federation Admin"));
+      load();
+    } catch (ex) {
+      fail(ex, "Could not escalate grievance");
     }
   };
 
@@ -378,12 +415,34 @@ export default function MyBookings() {
                       <User className="h-3.5 w-3.5 text-neutral-400" />
                       {b.worker_name ? (
                         <span>
-                          {tr("Professional:")} <strong className="text-neutral-900">{b.worker_name}</strong> ({b.worker_phone})
+                          {tr("Professional:")} <strong className="text-neutral-900">{b.worker_name}</strong>
+                          {b.worker_skill_level && (
+                            <span className="ml-1.5 rounded-full bg-neutral-100 px-2 py-0.5 text-[10px] font-semibold text-neutral-700">
+                              {tr(b.worker_skill_level)}
+                            </span>
+                          )}
+                          {b.worker_phone ? ` (${b.worker_phone})` : ""}
+                          {b.worker_society ? ` · ${b.worker_society}` : ""}
                         </span>
                       ) : (
                         <span className="text-amber-700 font-medium">{tr("Matching with nearby verified artisan…")}</span>
                       )}
                     </p>
+
+                    {b.status === "ACCEPTED" && b.checkin_otp && (
+                      <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs text-sky-900">
+                        <KeyRound className="h-3.5 w-3.5 text-sky-700 shrink-0" />
+                        <span>{tr("Check-In OTP")}: <strong className="font-mono text-sm tracking-widest">{b.checkin_otp}</strong></span>
+                        <span className="text-[11px] text-sky-700">({tr("Share on arrival")})</span>
+                      </div>
+                    )}
+                    {b.status === "IN_PROGRESS" && b.checkout_otp && (
+                      <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs text-indigo-900">
+                        <KeyRound className="h-3.5 w-3.5 text-indigo-700 shrink-0" />
+                        <span>{tr("Check-Out OTP")}: <strong className="font-mono text-sm tracking-widest">{b.checkout_otp}</strong></span>
+                        <span className="text-[11px] text-indigo-700">({tr("Share after work finishes")})</span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -437,12 +496,61 @@ export default function MyBookings() {
                       <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" /> {tr("Rate Service")}
                     </button>
                   )}
+                  <button
+                    onClick={() => {
+                      setGCategory("quality");
+                      setGDesc("");
+                      setModal({ type: "grievance", booking: b });
+                    }}
+                    className="w-full rounded-lg border border-neutral-200 bg-white py-1.5 px-3 text-[11px] font-semibold text-neutral-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 transition flex items-center justify-center gap-1"
+                  >
+                    <AlertTriangle className="h-3 w-3" /> {tr("Report Issue")}
+                  </button>
                 </div>
               </div>
 
               <BookingTimeline status={b.status} />
             </div>
           ))}
+        </div>
+      )}
+
+      {grievances.length > 0 && (
+        <div className="mt-8 rounded-2xl border border-neutral-200 bg-white p-5 sm:p-6 shadow-xs">
+          <div className="mb-4 flex items-center justify-between">
+            <h3 className="text-sm font-bold text-neutral-900 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              <span>{tr("Your Grievance Tickets")}</span>
+            </h3>
+            <span className="text-xs text-neutral-500">{tr("Society -> Federation Escalation")}</span>
+          </div>
+          <div className="space-y-3">
+            {grievances.map((g) => (
+              <div key={g.id} className="rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono font-bold text-neutral-900">{g.ticket_code}</span>
+                    {g.booking_code && <span className="text-neutral-500">#{g.booking_code}</span>}
+                    <span className="rounded-full border border-neutral-200 bg-white px-2 py-0.5 text-[10px] font-semibold uppercase">{tr(g.level)}</span>
+                    <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">{tr(g.status)}</span>
+                  </div>
+                  <p className="mt-1 text-neutral-700">{g.description}</p>
+                  {g.resolution_note && (
+                    <p className="mt-1 text-emerald-700 font-medium">{tr("Resolution")}: {g.resolution_note}</p>
+                  )}
+                </div>
+                {g.status === "OPEN" && g.level === "society" && (
+                  <button
+                    type="button"
+                    onClick={() => escalateGrievance(g)}
+                    className="btn-secondary-coop py-1.5 px-3 text-xs shrink-0"
+                  >
+                    {tr("Escalate to Federation")}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -550,9 +658,13 @@ export default function MyBookings() {
                 <span>{tr("Direct Artisan Payout (90%)")}</span>
                 <span className="font-semibold">{fmtINR((modal.booking.final_cost || modal.booking.estimated_cost) * 0.9)}</span>
               </div>
-              <div className="flex justify-between text-neutral-500 border-t border-neutral-200 pt-1.5">
-                <span>{tr("Worker Welfare & Insurance (10%)")}</span>
-                <span>{fmtINR((modal.booking.final_cost || modal.booking.estimated_cost) * 0.1)}</span>
+              <div className="flex justify-between text-neutral-600 border-t border-neutral-200 pt-1.5">
+                <span>{tr("Cooperative Society Fee (5%)")}</span>
+                <span>{fmtINR((modal.booking.final_cost || modal.booking.estimated_cost) * 0.05)}</span>
+              </div>
+              <div className="flex justify-between text-neutral-600">
+                <span>{tr("Worker Welfare & Insurance (5%)")}</span>
+                <span>{fmtINR((modal.booking.final_cost || modal.booking.estimated_cost) * 0.05)}</span>
               </div>
             </div>
 
@@ -635,8 +747,12 @@ export default function MyBookings() {
               <strong>{fmtINR(modal.data.worker_payout)}</strong>
             </div>
             <div className="flex justify-between text-neutral-600">
-              <span>{tr("Co-op Welfare Fund (10%)")}</span>
+              <span>{tr("Cooperative Society Fee (5%)")}</span>
               <strong>{fmtINR(modal.data.coop_fee)}</strong>
+            </div>
+            <div className="flex justify-between text-neutral-600">
+              <span>{tr("Worker Welfare & Insurance (5%)")}</span>
+              <strong>{fmtINR(modal.data.welfare_contribution ?? modal.data.coop_fee)}</strong>
             </div>
           </div>
           <button onClick={() => setModal(null)} className="btn-primary-coop mt-4 w-full justify-center py-2.5 text-xs">
@@ -662,6 +778,46 @@ export default function MyBookings() {
           <button onClick={rate} className="btn-primary-coop mt-4 w-full justify-center py-2.5 text-sm">
             {tr("Submit Review")}
           </button>
+        </Modal>
+      )}
+
+      {/* Modal 5: Report Grievance */}
+      {modal?.type === "grievance" && (
+        <Modal
+          title={tr("Report Issue / Grievance")}
+          description={`${tr("Tickets go to the Cooperative Society first and can escalate to Federation Admin.")} (#${modal.booking?.code})`}
+          onClose={() => setModal(null)}
+        >
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-neutral-700">{tr("Issue Category")}</label>
+              <select
+                value={gCategory}
+                onChange={(e) => setGCategory(e.target.value)}
+                className="w-full rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-sm text-neutral-900"
+              >
+                <option value="quality">{tr("Service Quality")}</option>
+                <option value="pricing">{tr("Pricing / Billing")}</option>
+                <option value="safety">{tr("Safety Concern")}</option>
+                <option value="behaviour">{tr("Behaviour")}</option>
+                <option value="other">{tr("Other")}</option>
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-neutral-700">{tr("Describe the Issue")}</label>
+              <textarea
+                rows={3}
+                value={gDesc}
+                onChange={(e) => setGDesc(e.target.value)}
+                maxLength={2000}
+                placeholder={tr("Share clear details so the cooperative council can investigate...")}
+                className="w-full rounded-lg border border-neutral-300 bg-white p-3 text-sm text-neutral-900 placeholder:text-neutral-400"
+              />
+            </div>
+            <button onClick={submitGrievance} className="btn-primary-coop w-full justify-center py-2.5 text-sm">
+              {tr("Submit Grievance")}
+            </button>
+          </div>
         </Modal>
       )}
     </CustomerShell>

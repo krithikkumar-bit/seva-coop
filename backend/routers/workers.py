@@ -1,4 +1,4 @@
-"""Workers router — phone numbers hidden from public endpoints, unverified profiles protected."""
+"""Workers router — phone numbers & ID proofs protected from public endpoints."""
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from sqlalchemy.orm import Session
@@ -24,6 +24,10 @@ def serialize(
         "user_id": p.user_id,
         "name": p.user.full_name,
         "skills": p.skills_list,
+        "skill_level": p.skill_level or "Certified",
+        "society_id": p.society_id,
+        "society_name": p.society.name if p.society else None,
+        "zone": p.zone or "Central",
         "experience_years": p.experience_years,
         "hourly_rate": p.hourly_rate,
         "bio": p.bio,
@@ -73,7 +77,7 @@ def my_profile(
     p = db.query(models.WorkerProfile).filter_by(user_id=user.id).first()
     if not p:
         raise HTTPException(404, "Worker profile not found")
-    return serialize(p, include_phone=True)
+    return serialize(p, include_phone=True, include_id_proof=True)
 
 
 @router.put("/me")
@@ -98,7 +102,7 @@ def update_me(
         setattr(p, k, v)
     db.commit()
     db.refresh(p)
-    return serialize(p, include_phone=True)
+    return serialize(p, include_phone=True, include_id_proof=True)
 
 
 @router.get("/{user_id}")

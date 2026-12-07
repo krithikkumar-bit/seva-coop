@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   Briefcase,
   CheckCircle2,
   ClipboardList,
+  HeartHandshake,
   IndianRupee,
+  KeyRound,
   LayoutDashboard,
+  ShieldCheck,
   Star,
   TrendingUp,
   UserCog,
@@ -25,6 +29,7 @@ import DashboardShell from "../components/DashboardShell";
 import CategoryIcon from "../components/CategoryIcon";
 import StatusBadge from "../components/StatusBadge";
 import Modal from "../components/Modal";
+import Stars from "../components/Stars";
 import { Avatar, useToast } from "../components/ui";
 import { StatCard } from "./CustomerOverview";
 import { cn, extractApiError, FALLBACK_SERVICES, fmtINR } from "../lib/cn";
@@ -91,7 +96,7 @@ function JobTimeline({ status }) {
   );
 }
 
-function JobRow({ b, onAct, onComplete }) {
+function JobRow({ b, onAct, onStartOtp, onComplete, onRateCustomer }) {
   const { tr, tService } = useLang();
   return (
     <div className="rounded-2xl border border-neutral-200 bg-white p-5 shadow-xs transition hover:border-neutral-300">
@@ -108,6 +113,11 @@ function JobRow({ b, onAct, onComplete }) {
               <span className="rounded-md border border-neutral-200 bg-neutral-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-neutral-600">
                 #{b.code}
               </span>
+              {b.zone && (
+                <span className="rounded-md bg-neutral-100 px-2 py-0.5 text-[10px] font-semibold text-neutral-600">
+                  {tr(b.zone)}
+                </span>
+              )}
               {b.is_emergency && (
                 <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">
                   {tr("Urgent")} (+25%)
@@ -148,13 +158,18 @@ function JobRow({ b, onAct, onComplete }) {
               </>
             )}
             {b.status === "ACCEPTED" && (
-              <button type="button" onClick={() => onAct(b, "start")} className="btn-primary-coop py-1.5 px-3.5 text-xs">
-                {tr("Start Work →")}
+              <button type="button" onClick={() => onStartOtp(b)} className="btn-primary-coop py-1.5 px-3.5 text-xs">
+                <KeyRound className="h-3.5 w-3.5" /> {tr("Verify OTP & Start →")}
               </button>
             )}
             {b.status === "IN_PROGRESS" && (
               <button type="button" onClick={() => onComplete(b)} className="btn-primary-coop py-1.5 px-3.5 text-xs">
-                {tr("Complete & Enter Bill →")}
+                <KeyRound className="h-3.5 w-3.5" /> {tr("Check-Out OTP & Complete →")}
+              </button>
+            )}
+            {b.status === "COMPLETED" && !b.worker_rated && (
+              <button type="button" onClick={() => onRateCustomer(b)} className="btn-secondary-coop py-1.5 px-3 text-xs">
+                <Star className="h-3.5 w-3.5 text-amber-500" /> {tr("Rate Customer")}
               </button>
             )}
           </div>
@@ -174,9 +189,20 @@ export default function WorkerDashboard() {
   const [jobs, setJobs] = useState(null);
   const [services, setServices] = useState(FALLBACK_SERVICES);
   const [earnings, setEarnings] = useState(null);
+  const [welfare, setWelfare] = useState(null);
+  const [eshramInput, setEshramInput] = useState("");
+  const [grievances, setGrievances] = useState([]);
+  const [gForm, setGForm] = useState({ booking_id: "", category: "payout", description: "" });
   const [saving, setSaving] = useState(false);
+
+  const [checkinJob, setCheckinJob] = useState(null);
+  const [checkinOtp, setCheckinOtp] = useState("");
   const [complete, setComplete] = useState(null);
+  const [checkoutOtp, setCheckoutOtp] = useState("");
   const [finalCost, setFinalCost] = useState("");
+  const [rateJob, setRateJob] = useState(null);
+  const [custStars, setCustStars] = useState(5);
+  const [custComment, setCustComment] = useState("");
   const { setSceneData } = useSceneData();
 
   const load = () => {
@@ -184,6 +210,11 @@ export default function WorkerDashboard() {
     api.get("/bookings/mine").then((r) => setJobs(r.data)).catch(() => setJobs([]));
     api.get("/services").then((r) => setServices(Array.isArray(r.data) && r.data.length > 0 ? r.data : FALLBACK_SERVICES)).catch(() => {});
     api.get("/payments/worker/earnings").then((r) => setEarnings(r.data)).catch(() => {});
+    api.get("/welfare/me").then((r) => {
+      setWelfare(r.data);
+      setEshramInput(r.data.eshram_id || "");
+    }).catch(() => {});
+    api.get("/grievances").then((r) => setGrievances(Array.isArray(r.data) ? r.data : [])).catch(() => {});
   };
 
   useEffect(load, []);
@@ -194,11 +225,17 @@ export default function WorkerDashboard() {
 
   const act = async (b, action, body) => {
     try {
-      await api.post(`/bookings/${b.id}/${action}`, body || {});
-      toast(`Job updated: ${action}`);
+      const { data } = await api.post(`/bookings/${b.id}/${action}`, body || {});
+      if (action === "reject" && data?.reassigned_to_worker_id) {
+        toast(tr("Job declined and auto-reassigned to next eligible artisan"));
+      } else {
+        toast(tr("Job updated"));
+      }
       load();
+      return true;
     } catch (ex) {
       toast(extractApiError(ex, "Action failed"), "error");
+      return false;
     }
   };
 
@@ -208,6 +245,7 @@ export default function WorkerDashboard() {
     hourly_rate: Number(p.hourly_rate) || 300,
     bio: p.bio || "",
     address: p.address || "",
+    zone: p.zone || "Central",
     availability: p.availability || "available",
   });
 
@@ -215,12 +253,51 @@ export default function WorkerDashboard() {
     setSaving(true);
     try {
       await api.put("/workers/me", editableProfilePayload(profile));
-      toast("Profile saved successfully!");
+      toast(tr("Profile saved successfully!"));
       load();
     } catch (ex) {
       toast(extractApiError(ex, "Save failed"), "error");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveEshram = async (e) => {
+    e.preventDefault();
+    try {
+      await api.put("/welfare/me", { eshram_id: eshramInput });
+      toast(tr("e-Shram ID updated"));
+      load();
+    } catch (ex) {
+      toast(extractApiError(ex, "Update failed"), "error");
+    }
+  };
+
+  const submitGrievance = async (e) => {
+    e.preventDefault();
+    try {
+      await api.post("/grievances", {
+        booking_id: gForm.booking_id ? Number(gForm.booking_id) : null,
+        category: gForm.category,
+        description: gForm.description,
+      });
+      setGForm({ booking_id: "", category: "payout", description: "" });
+      toast(tr("Grievance submitted to Cooperative Society"));
+      load();
+    } catch (ex) {
+      toast(extractApiError(ex, "Could not submit grievance"), "error");
+    }
+  };
+
+  const submitCustomerRating = async () => {
+    if (!rateJob) return;
+    try {
+      await api.post("/ratings", { booking_id: rateJob.id, stars: custStars, comment: custComment });
+      setRateJob(null);
+      toast(tr("Thank you for rating the customer!"));
+      load();
+    } catch (ex) {
+      toast(extractApiError(ex, "Could not submit rating"), "error");
     }
   };
 
@@ -247,7 +324,7 @@ export default function WorkerDashboard() {
       ];
     }
     return earnings.items.slice(0, 6).map((item, idx) => ({
-      name: `Job #${idx + 1}`,
+      name: `#${idx + 1}`,
       payout: item.payout,
       gross: item.amount,
       service: item.service,
@@ -259,6 +336,8 @@ export default function WorkerDashboard() {
     { key: "jobs", label: t("myJobs"), icon: <ClipboardList className="h-4 w-4" /> },
     { key: "profile", label: t("profile"), icon: <UserCog className="h-4 w-4" /> },
     { key: "earnings", label: t("earnings"), icon: <Wallet className="h-4 w-4" /> },
+    { key: "welfare", label: t("welfare"), icon: <HeartHandshake className="h-4 w-4" /> },
+    { key: "grievances", label: tr("Grievances"), icon: <AlertTriangle className="h-4 w-4" /> },
   ];
 
   const titleOf = {
@@ -266,6 +345,8 @@ export default function WorkerDashboard() {
     jobs: tr("My Jobs"),
     profile: tr("My Profile & Skills"),
     earnings: tr("Earnings & Payouts"),
+    welfare: tr("Welfare, Insurance & e-Shram"),
+    grievances: tr("Grievance Redressal"),
   }[tab];
 
   return (
@@ -295,9 +376,19 @@ export default function WorkerDashboard() {
                         {profile.name}
                       </h2>
                       <StatusBadge status={profile.verification_status} />
+                      {profile.skill_level && (
+                        <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-800">
+                          {tr(profile.skill_level)}
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 text-xs text-neutral-500">
-                      ₹{profile.hourly_rate}/{tr("visit")} · {profile.experience_years} {tr("yrs exp")} · {(profile.skills || []).map(tService).join(", ")}
+                      ₹{profile.hourly_rate}/{tr("visit")} · {profile.experience_years} {tr("yrs exp")}
+                      {profile.society_name ? ` · ${profile.society_name}` : ""}
+                      {profile.zone ? ` · ${tr(profile.zone)}` : ""}
+                    </p>
+                    <p className="mt-0.5 text-xs text-neutral-400">
+                      {(profile.skills || []).map(tService).join(", ")}
                     </p>
                   </div>
                 </div>
@@ -315,7 +406,7 @@ export default function WorkerDashboard() {
                           const prev = profile.availability;
                           upd("availability", a);
                           api.put("/workers/me", { availability: a })
-                            .then(() => toast("Status updated"))
+                            .then(() => toast(tr("Status updated")))
                             .catch((ex) => {
                               upd("availability", prev);
                               toast(extractApiError(ex, "Update failed"), "error");
@@ -370,9 +461,19 @@ export default function WorkerDashboard() {
                     key={b.id}
                     b={b}
                     onAct={act}
+                    onStartOtp={(x) => {
+                      setCheckinOtp("");
+                      setCheckinJob(x);
+                    }}
                     onComplete={(x) => {
-                      setComplete(x);
+                      setCheckoutOtp("");
                       setFinalCost(x.estimated_cost);
+                      setComplete(x);
+                    }}
+                    onRateCustomer={(x) => {
+                      setCustStars(5);
+                      setCustComment("");
+                      setRateJob(x);
                     }}
                   />
                 ))}
@@ -395,9 +496,19 @@ export default function WorkerDashboard() {
                 key={b.id}
                 b={b}
                 onAct={act}
+                onStartOtp={(x) => {
+                  setCheckinOtp("");
+                  setCheckinJob(x);
+                }}
                 onComplete={(x) => {
-                  setComplete(x);
+                  setCheckoutOtp("");
                   setFinalCost(x.estimated_cost);
+                  setComplete(x);
+                }}
+                onRateCustomer={(x) => {
+                  setCustStars(5);
+                  setCustComment("");
+                  setRateJob(x);
                 }}
               />
             ))
@@ -416,7 +527,7 @@ export default function WorkerDashboard() {
           </p>
 
           <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-neutral-700">{t("availability")}</label>
                 <select
@@ -427,6 +538,18 @@ export default function WorkerDashboard() {
                   <option value="available">{t("available")}</option>
                   <option value="busy">{tr("busy")}</option>
                   <option value="offline">{tr("offline")}</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-neutral-700">{tr("Service Zone")}</label>
+                <select
+                  value={profile.zone || "Central"}
+                  onChange={(e) => upd("zone", e.target.value)}
+                  className="w-full rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-sm text-neutral-900"
+                >
+                  {["Central", "North", "South", "East", "West"].map((z) => (
+                    <option key={z} value={z}>{tr(z)}</option>
+                  ))}
                 </select>
               </div>
               <div className="space-y-1.5">
@@ -494,10 +617,11 @@ export default function WorkerDashboard() {
 
       {tab === "earnings" && earnings && (
         <div className="space-y-6">
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-4">
             <StatCard icon={Wallet} label={tr("Net Earned (90%)")} value={fmtINR(earnings.total_earned)} tone="emerald" subtitle={tr("Your direct payout")} />
             <StatCard icon={IndianRupee} label={tr("Gross Job Value")} value={fmtINR(earnings.gross)} tone="teal" subtitle={tr("Total customer billings")} />
-            <StatCard icon={CheckCircle2} label={tr("Paid Jobs")} value={earnings.paid_jobs} tone="gold" subtitle={tr("Settled invoices")} />
+            <StatCard icon={HeartHandshake} label={tr("Welfare Reserve (5%)")} value={fmtINR(earnings.welfare_contribution || 0)} tone="gold" subtitle={tr("Social security fund")} />
+            <StatCard icon={CheckCircle2} label={tr("Paid Jobs")} value={earnings.paid_jobs} tone="amber" subtitle={tr("Settled invoices")} />
           </div>
 
           <div className="rounded-2xl border border-neutral-200 bg-white p-6 shadow-xs">
@@ -531,6 +655,198 @@ export default function WorkerDashboard() {
         </div>
       )}
 
+      {tab === "welfare" && welfare && (
+        <div className="space-y-6">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <StatCard
+              icon={ShieldCheck}
+              label={tr("Insurance Coverage")}
+              value={fmtINR(welfare.coverage_amount)}
+              tone="emerald"
+              subtitle={`${welfare.insurance_policy_no} (${tr(welfare.insurance_status)})`}
+            />
+            <StatCard
+              icon={HeartHandshake}
+              label={tr("Welfare Reserve Balance")}
+              value={fmtINR(welfare.welfare_balance)}
+              tone="gold"
+              subtitle={tr("Code on Social Security 2020")}
+            />
+            <StatCard
+              icon={CheckCircle2}
+              label={tr("e-Shram UAN Reference")}
+              value={welfare.eshram_id || tr("Pending")}
+              tone="teal"
+              subtitle={welfare.society_name || tr("Cooperative Artisan")}
+            />
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-12">
+            <form onSubmit={saveEshram} className="lg:col-span-5 rounded-2xl border border-neutral-200 bg-white p-6 shadow-xs space-y-4">
+              <h3 className="text-sm font-bold text-neutral-900">{tr("Social Security & e-Shram Linkage")}</h3>
+              <p className="text-xs text-neutral-500">
+                {tr("Maintain portable welfare & group accident insurance records across cooperative societies.")}
+              </p>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-neutral-700">{tr("e-Shram UAN Number")}</label>
+                <input
+                  value={eshramInput}
+                  onChange={(e) => setEshramInput(e.target.value)}
+                  maxLength={30}
+                  placeholder="e.g. ES-100001"
+                  className="w-full rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-sm text-neutral-900"
+                />
+              </div>
+              <p className="text-xs text-neutral-600">
+                {tr("Policy Provider")}: <strong>{welfare.insurance_provider}</strong>
+              </p>
+              <button type="submit" className="btn-primary-coop w-full justify-center py-2.5 text-xs">
+                {tr("Update e-Shram ID")}
+              </button>
+            </form>
+
+            <div className="lg:col-span-7 rounded-2xl border border-neutral-200 bg-white p-6 shadow-xs">
+              <h3 className="text-sm font-bold text-neutral-900 mb-3">{tr("3-Way Split Ledger Contributions")}</h3>
+              {(welfare.recent_contributions || []).length === 0 ? (
+                <p className="text-xs text-neutral-500 py-6 text-center">{tr("Welfare ledger entries appear after completed paid jobs.")}</p>
+              ) : (
+                <div className="overflow-x-auto text-xs">
+                  <table className="w-full text-left">
+                    <thead>
+                      <tr className="border-b border-neutral-200 text-neutral-500">
+                        <th className="py-2">{tr("Date")}</th>
+                        <th>{tr("Gross")}</th>
+                        <th>{tr("Wage (90%)")}</th>
+                        <th>{tr("Co-op Fee (5%)")}</th>
+                        <th className="text-right">{tr("Welfare (5%)")}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100">
+                      {welfare.recent_contributions.map((c, idx) => (
+                        <tr key={idx}>
+                          <td className="py-2 text-neutral-600">{c.created_at.slice(0, 10)}</td>
+                          <td className="font-semibold">{fmtINR(c.gross_amount)}</td>
+                          <td className="text-emerald-700 font-semibold">{fmtINR(c.worker_wage)}</td>
+                          <td>{fmtINR(c.coop_fee)}</td>
+                          <td className="text-right font-semibold text-indigo-700">{fmtINR(c.welfare_contribution)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === "grievances" && (
+        <div className="grid gap-6 lg:grid-cols-12 items-start">
+          <form onSubmit={submitGrievance} className="lg:col-span-5 rounded-2xl border border-neutral-200 bg-white p-6 shadow-xs space-y-4">
+            <h3 className="text-sm font-bold text-neutral-900">{tr("Raise Artisan Grievance")}</h3>
+            <p className="text-xs text-neutral-500">
+              {tr("Tickets go to the Cooperative Society first and can escalate to Federation Admin.")}
+            </p>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-neutral-700">{tr("Related Booking (Optional)")}</label>
+              <select
+                value={gForm.booking_id}
+                onChange={(e) => setGForm((f) => ({ ...f, booking_id: e.target.value }))}
+                className="w-full rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-sm"
+              >
+                <option value="">{tr("General / Account Issue")}</option>
+                {list.map((b) => (
+                  <option key={b.id} value={b.id}>#{b.code} · {tService(b.service_name)}</option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-neutral-700">{tr("Issue Category")}</label>
+              <select
+                value={gForm.category}
+                onChange={(e) => setGForm((f) => ({ ...f, category: e.target.value }))}
+                className="w-full rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-sm"
+              >
+                <option value="payout">{tr("Payout / Fee Dispute")}</option>
+                <option value="safety">{tr("Safety Concern")}</option>
+                <option value="behaviour">{tr("Behaviour")}</option>
+                <option value="other">{tr("Other")}</option>
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-neutral-700">{tr("Describe the Issue")}</label>
+              <textarea
+                rows={3}
+                required
+                minLength={5}
+                value={gForm.description}
+                onChange={(e) => setGForm((f) => ({ ...f, description: e.target.value }))}
+                className="w-full rounded-lg border border-neutral-300 bg-white p-3 text-sm"
+              />
+            </div>
+            <button type="submit" className="btn-primary-coop w-full justify-center py-2.5 text-sm">
+              {tr("Submit Grievance")}
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 rounded-2xl border border-neutral-200 bg-white p-6 shadow-xs space-y-3">
+            <h3 className="text-sm font-bold text-neutral-900">{tr("Your Grievance Tickets")}</h3>
+            {grievances.length === 0 ? (
+              <p className="text-xs text-neutral-500 py-8 text-center">{tr("No grievances filed.")}</p>
+            ) : (
+              grievances.map((g) => (
+                <div key={g.id} className="rounded-xl border border-neutral-200 bg-neutral-50 p-3.5 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-neutral-900">{g.ticket_code}</span>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full bg-white border border-neutral-200 px-2 py-0.5 text-[10px] font-semibold uppercase">{tr(g.level)}</span>
+                      <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800">{tr(g.status)}</span>
+                    </div>
+                  </div>
+                  <p className="text-neutral-700">{g.description}</p>
+                  {g.resolution_note && <p className="text-emerald-700 font-medium">{tr("Resolution")}: {g.resolution_note}</p>}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Check-In OTP */}
+      {checkinJob && (
+        <Modal
+          title={tr("OTP Check-In Verification")}
+          description={`${tService(checkinJob.service_name)} #${checkinJob.code}`}
+          onClose={() => setCheckinJob(null)}
+        >
+          <div className="space-y-4">
+            <p className="text-xs text-neutral-600">
+              {tr("Ask the customer for the 4-digit Check-In OTP shown in their bookings screen.")}
+            </p>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              placeholder="Enter 4-digit Check-In OTP"
+              value={checkinOtp}
+              onChange={(e) => setCheckinOtp(e.target.value)}
+              className="w-full rounded-lg border border-neutral-300 bg-white px-3.5 py-2.5 text-center font-mono text-lg tracking-widest text-neutral-900"
+            />
+            <button
+              type="button"
+              className="btn-primary-coop w-full py-2.5 justify-center"
+              onClick={async () => {
+                const ok = await act(checkinJob, "start", { otp: checkinOtp.trim() });
+                if (ok) setCheckinJob(null);
+              }}
+            >
+              {tr("Verify OTP & Start Work →")}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modal: Complete + Check-Out OTP */}
       {complete && (
         <Modal
           title={tr("Complete Job & Generate Bill")}
@@ -549,16 +865,54 @@ export default function WorkerDashboard() {
                 className="w-full rounded-lg border border-neutral-300 bg-white px-3.5 py-2.5 text-sm text-neutral-900"
               />
             </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-neutral-700">{tr("Customer Check-Out OTP")}</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder="Enter 4-digit Check-Out OTP"
+                value={checkoutOtp}
+                onChange={(e) => setCheckoutOtp(e.target.value)}
+                className="w-full rounded-lg border border-neutral-300 bg-white px-3.5 py-2.5 text-center font-mono text-lg tracking-widest text-neutral-900"
+              />
+            </div>
             <button
               type="button"
               className="btn-primary-coop w-full py-2.5 justify-center"
-              onClick={() => {
+              onClick={async () => {
                 const cost = finalCost === "" ? complete.estimated_cost : Number(finalCost);
-                act(complete, "complete", { final_cost: cost });
-                setComplete(null);
+                const ok = await act(complete, "complete", { final_cost: cost, otp: checkoutOtp.trim() });
+                if (ok) setComplete(null);
               }}
             >
               {tr("Finish Job & Request Payment →")}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modal: Two-Way Customer Rating */}
+      {rateJob && (
+        <Modal
+          title={tr("Rate Customer Experience")}
+          description={`${rateJob.customer_name || tr("Customer")} · #${rateJob.code}`}
+          onClose={() => setRateJob(null)}
+        >
+          <div className="space-y-4">
+            <div className="flex justify-center py-2">
+              <Stars value={custStars} onChange={setCustStars} className="h-8 w-8 text-amber-400" />
+            </div>
+            <textarea
+              rows={3}
+              maxLength={2000}
+              value={custComment}
+              onChange={(e) => setCustComment(e.target.value)}
+              placeholder={tr("Share feedback on site readiness, cooperation, and safety...")}
+              className="w-full rounded-lg border border-neutral-300 bg-white p-3 text-sm"
+            />
+            <button onClick={submitCustomerRating} className="btn-primary-coop w-full py-2.5 justify-center text-sm">
+              {tr("Submit Customer Rating")}
             </button>
           </div>
         </Modal>

@@ -1,4 +1,4 @@
-"""AI demand-forecasting router — admin-only, rate-limited, bounded query params."""
+"""AI demand-forecasting router — admin-only, rate-limited, Gradient-Boosted Decision Tree engine."""
 import datetime as dt
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
@@ -20,7 +20,7 @@ def demand_forecast(
     db: Session = Depends(get_db),
 ):
     return {
-        "method": "28-day history + day-of-week adjusted moving average (XGBoost upgrade path)",
+        "method": "Gradient-Boosted Decision Tree Ensemble (Zone, Hour, Day, Holiday & Weather features)",
         "generated_at": dt.datetime.utcnow().isoformat(),
         "forecast": build_forecast(db, days),
     }

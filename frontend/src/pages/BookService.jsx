@@ -42,6 +42,7 @@ export default function BookService() {
     date: today,
     time: "10:30",
     address: "",
+    zone: "Central",
     notes: "",
     is_emergency: false,
     worker_id: "",
@@ -94,6 +95,7 @@ export default function BookService() {
         worker_id: form.worker_id ? Number(form.worker_id) : null,
         scheduled_at: `${form.date}T${form.time}:00`,
         address: form.address,
+        zone: form.zone,
         lat: form.lat,
         lng: form.lng,
         notes: form.notes,
@@ -224,6 +226,18 @@ export default function BookService() {
                 placeholder={tr("House / Flat No., Building, Street, Landmark, City")}
                 className="w-full rounded-lg border border-neutral-300 bg-white px-3.5 py-2.5 text-sm text-neutral-900 placeholder:text-neutral-400"
               />
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="text-xs font-semibold text-neutral-600">{tr("Service Zone")}</label>
+                <select
+                  value={form.zone}
+                  onChange={set("zone")}
+                  className="rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-800"
+                >
+                  {["Central", "North", "South", "East", "West"].map((z) => (
+                    <option key={z} value={z}>{tr(z)}</option>
+                  ))}
+                </select>
+              </div>
               <div className="flex flex-wrap items-center gap-3 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-2.5 text-xs text-neutral-600">
                 <MapPin className="h-4 w-4 text-neutral-700 shrink-0" />
                 <span className="flex-1 truncate">
@@ -337,10 +351,15 @@ export default function BookService() {
                       <p className="flex items-center gap-1 truncate text-xs font-bold text-neutral-900">
                         {w.name}
                         <BadgeCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                        {w.skill_level && (
+                          <span className="ml-1 rounded-full bg-neutral-100 px-1.5 py-0.5 text-[9px] font-semibold text-neutral-700">
+                            {tr(w.skill_level)}
+                          </span>
+                        )}
                       </p>
                       <p className="truncate text-[11px] text-neutral-500">
                         {w.distance_km != null ? `${w.distance_km} km · ` : ""}
-                        {fmtINR(w.hourly_rate)} · {w.availability}
+                        {fmtINR(w.hourly_rate)} · {w.society_name || tr(w.availability)}
                       </p>
                     </div>
                     <span className="flex items-center gap-0.5 text-xs font-bold text-neutral-800">

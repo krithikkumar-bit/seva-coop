@@ -21,7 +21,8 @@ VALID_SKILLS = {
     "TV & Laptop Repair", "Washing Machine Repair", "Water Purifier (RO) Service",
 }
 
-ALLOWED_LANGUAGES = {"en", "hi", "mr", "ta", "te", "bn"}
+ALLOWED_LANGUAGES = {"en", "hi", "kn", "mr", "ta", "te", "bn"}
+ALLOWED_ZONES = {"North", "South", "East", "West", "Central"}
 ALLOWED_PAYMENT_METHODS: set[str] = {"upi", "card", "cash"}
 
 _COMMON_WEAK_PASSWORDS = {
@@ -125,14 +126,23 @@ class WorkerCreate(UserCreate):
     hourly_rate: float = Field(default=300, ge=50, le=10000)
     bio: str = Field(default="", max_length=1000)
     address: str = Field(default="", max_length=500)
+    zone: str = Field(default="Central", max_length=30)
+    society_id: Optional[int] = Field(default=None, ge=1)
     lat: float = Field(default=0.0, ge=-90, le=90)
     lng: float = Field(default=0.0, ge=-180, le=180)
     id_proof_no: str = Field(default="", max_length=50)
+    eshram_id: str = Field(default="", max_length=30)
 
-    @field_validator("bio", "address", "id_proof_no")
+    @field_validator("bio", "address", "id_proof_no", "eshram_id")
     @classmethod
     def _clean_text(cls, v: str) -> str:
         return sanitize_text(v)
+
+    @field_validator("zone")
+    @classmethod
+    def _zone(cls, v: str) -> str:
+        cleaned = sanitize_text(v).title()
+        return cleaned if cleaned in ALLOWED_ZONES else "Central"
 
     @field_validator("skills")
     @classmethod
@@ -153,9 +163,18 @@ class WorkerUpdate(BaseModel):
     hourly_rate: Optional[float] = Field(default=None, ge=50, le=10000)
     bio: Optional[str] = Field(default=None, max_length=1000)
     address: Optional[str] = Field(default=None, max_length=500)
+    zone: Optional[str] = Field(default=None, max_length=30)
     lat: Optional[float] = Field(default=None, ge=-90, le=90)
     lng: Optional[float] = Field(default=None, ge=-180, le=180)
     availability: Optional[Literal["available", "busy", "offline"]] = None
+
+    @field_validator("zone")
+    @classmethod
+    def _zone(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        cleaned = sanitize_text(v).title()
+        return cleaned if cleaned in ALLOWED_ZONES else "Central"
 
     @field_validator("bio", "address")
     @classmethod
@@ -205,10 +224,17 @@ class BookingCreate(BaseModel):
     worker_id: Optional[int] = Field(default=None, ge=1)
     scheduled_at: Optional[dt.datetime] = None
     address: str = Field(..., min_length=5, max_length=500)
+    zone: str = Field(default="Central", max_length=30)
     lat: Optional[float] = Field(default=None, ge=-90, le=90)
     lng: Optional[float] = Field(default=None, ge=-180, le=180)
     notes: str = Field(default="", max_length=1000)
     is_emergency: bool = False
+
+    @field_validator("zone")
+    @classmethod
+    def _clean_zone(cls, v: str) -> str:
+        cleaned = sanitize_text(v).title()
+        return cleaned if cleaned in ALLOWED_ZONES else "Central"
 
     @field_validator("address")
     @classmethod
@@ -242,9 +268,31 @@ class AssignBody(BaseModel):
     worker_id: int = Field(..., ge=1)
 
 
+class OtpVerifyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    otp: str = Field(..., min_length=4, max_length=6)
+
+    @field_validator("otp")
+    @classmethod
+    def _clean_otp(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not re.match(r"^\d{4,6}$", cleaned):
+            raise ValueError("OTP must be a 4 to 6 digit code")
+        return cleaned
+
+
 class CompleteBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     final_cost: Optional[float] = Field(default=None, ge=1, le=200000)
+    otp: str = Field(..., min_length=4, max_length=6)
+
+    @field_validator("otp")
+    @classmethod
+    def _clean_otp(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not re.match(r"^\d{4,6}$", cleaned):
+            raise ValueError("Check-out OTP must be a 4 to 6 digit code")
+        return cleaned
 
 
 class PayCreate(BaseModel):
@@ -300,3 +348,83 @@ class RatingCreate(BaseModel):
 class VerifyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: Literal["verified", "rejected", "pending"]
+    skill_level: Optional[Literal["Apprentice", "Certified", "Master"]] = None
+    society_id: Optional[int] = Field(default=None, ge=1)
+
+
+class SocietyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(..., min_length=3, max_length=120)
+    registration_no: str = Field(..., min_length=3, max_length=60)
+    zone: str = Field(default="Central", max_length=30)
+    city: str = Field(default="Bengaluru", max_length=60)
+    contact_phone: str = Field(default="", max_length=20)
+    coop_fee_pct: float = Field(default=0.05, ge=0.0, le=0.20)
+    welfare_rate_pct: float = Field(default=0.05, ge=0.0, le=0.20)
+
+    @field_validator("name", "registration_no", "city", "contact_phone")
+    @classmethod
+    def _clean_fields(cls, v: str) -> str:
+        return sanitize_text(v)
+
+    @field_validator("zone")
+    @classmethod
+    def _clean_zone(cls, v: str) -> str:
+        cleaned = sanitize_text(v).title()
+        return cleaned if cleaned in ALLOWED_ZONES else "Central"
+
+
+class SocietyWorkerOnboard(WorkerCreate):
+    role: str = Field(default="worker")
+    skill_level: Literal["Apprentice", "Certified", "Master"] = "Certified"
+    insurance_policy_no: str = Field(default="", max_length=60)
+    auto_verify: bool = True
+
+    @field_validator("role")
+    @classmethod
+    def _worker_only(cls, v: str) -> str:
+        return "worker"
+
+    @field_validator("insurance_policy_no")
+    @classmethod
+    def _clean_policy(cls, v: str) -> str:
+        return sanitize_text(v)
+
+
+class WelfareUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    eshram_id: Optional[str] = Field(default=None, max_length=30)
+    insurance_policy_no: Optional[str] = Field(default=None, max_length=60)
+    insurance_provider: Optional[str] = Field(default=None, max_length=120)
+    coverage_amount: Optional[float] = Field(default=None, ge=0, le=5000000)
+    insurance_status: Optional[Literal["active", "pending", "expired"]] = None
+
+    @field_validator("eshram_id", "insurance_policy_no", "insurance_provider")
+    @classmethod
+    def _clean_wfields(cls, v: Optional[str]) -> Optional[str]:
+        return sanitize_text(v) if v is not None else None
+
+
+class GrievanceCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    booking_id: Optional[int] = Field(default=None, ge=1)
+    category: Literal["quality", "pricing", "safety", "payout", "behaviour", "other"] = "quality"
+    description: str = Field(..., min_length=5, max_length=2000)
+
+    @field_validator("description")
+    @classmethod
+    def _clean_desc(cls, v: str) -> str:
+        cleaned = sanitize_text(v)
+        if len(cleaned) < 5:
+            raise ValueError("Please describe your grievance (at least 5 characters)")
+        return cleaned
+
+
+class GrievanceAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    resolution_note: str = Field(default="", max_length=2000)
+
+    @field_validator("resolution_note")
+    @classmethod
+    def _clean_note(cls, v: str) -> str:
+        return sanitize_text(v)

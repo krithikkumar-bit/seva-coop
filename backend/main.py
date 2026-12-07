@@ -22,11 +22,11 @@ from slowapi.middleware import SlowAPIMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from database import Base, engine
+from database import Base, engine, ensure_schema_columns
 from ratelimit import limiter
 import models  # noqa: F401  (registers models)
 import security
-from routers import auth, services, workers, bookings, payments, ratings, admin, ai
+from routers import auth, services, workers, bookings, payments, ratings, admin, ai, grievances, welfare
 from seed import run_seed
 
 MAX_REQUEST_BYTES = 1_048_576  # 1 MB
@@ -66,6 +66,7 @@ _enable_docs = os.getenv("ENABLE_DOCS", "0") == "1"
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    ensure_schema_columns(engine)
     run_seed()
     yield
 
@@ -126,7 +127,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
         if request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https":
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        if request.url.path.startswith(("/api/auth", "/api/admin", "/api/payments", "/api/bookings")):
+        if request.url.path.startswith(("/api/auth", "/api/admin", "/api/payments", "/api/bookings", "/api/grievances", "/api/welfare")):
             response.headers["Cache-Control"] = "no-store"
         if "server" in response.headers:
             del response.headers["server"]
@@ -166,7 +167,7 @@ app.add_middleware(MaxBodySizeMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
 API = "/api"
-for r in (auth, services, workers, bookings, payments, ratings, admin, ai):
+for r in (auth, services, workers, bookings, payments, ratings, admin, ai, grievances, welfare):
     app.include_router(r.router, prefix=API)
 
 

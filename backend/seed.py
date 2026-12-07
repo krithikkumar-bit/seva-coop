@@ -36,9 +36,24 @@ SERVICES = [
 ]
 
 
+SOCIETIES = [
+    ("Bengaluru South Artisans Co-op", "BLR-COOP-2026-01", "South", "Bengaluru", "080-26610011"),
+    ("Indiranagar Craft & Service Society", "BLR-COOP-2026-02", "East", "Bengaluru", "080-25210022"),
+    ("Delhi NCR Cooperative Guild", "NCR-COOP-2026-03", "Central", "Delhi NCR", "011-23340033"),
+]
+
+
 def run_seed():
     db = SessionLocal()
     try:
+        if not db.query(models.CooperativeSociety).first():
+            for name, reg_no, zone, city, phone in SOCIETIES:
+                db.add(models.CooperativeSociety(
+                    name=name, registration_no=reg_no, zone=zone, city=city, contact_phone=phone,
+                ))
+            db.commit()
+            print(f"Seeded {len(SOCIETIES)} cooperative societies.")
+
         existing_names = {s.name.lower() for s in db.query(models.Service).all()}
         added = 0
         for name, name_hi, icon, desc, price in SERVICES:

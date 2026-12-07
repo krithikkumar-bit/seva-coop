@@ -545,8 +545,10 @@ WORKERS_DATA = [
 def seed_workers():
     db = database.SessionLocal()
     try:
+        societies = db.query(models.CooperativeSociety).order_by(models.CooperativeSociety.id.asc()).all()
+        zones = ["Central", "North", "South", "East", "West"]
         created_count = 0
-        for w in WORKERS_DATA:
+        for idx, w in enumerate(WORKERS_DATA):
             existing_user = db.query(models.User).filter(
                 (models.User.phone == w["phone"]) | (models.User.email == w["email"])
             ).first()
@@ -567,16 +569,23 @@ def seed_workers():
             else:
                 user = existing_user
 
-            # Check profile
+            soc_id = societies[idx % len(societies)].id if societies else None
+            zone = zones[idx % len(zones)]
+            exp = w["experience"]
+            skill_level = "Master" if exp >= 7 else ("Certified" if exp >= 3 else "Apprentice")
+
             profile = db.query(models.WorkerProfile).filter_by(user_id=user.id).first()
             if not profile:
                 profile = models.WorkerProfile(
                     user_id=user.id,
+                    society_id=soc_id,
                     skills=w["skills"],
+                    skill_level=skill_level,
                     experience_years=w["experience"],
                     hourly_rate=w["rate"],
                     bio=w["bio"],
                     address=w["address"],
+                    zone=zone,
                     lat=w["lat"],
                     lng=w["lng"],
                     availability="available",
@@ -589,10 +598,24 @@ def seed_workers():
                 db.add(profile)
                 created_count += 1
             else:
-                # Update verification status and fields if needed
                 profile.verification_status = "verified"
                 profile.skills = w["skills"]
                 profile.availability = "available"
+                if not profile.society_id and soc_id:
+                    profile.society_id = soc_id
+                if not profile.skill_level:
+                    profile.skill_level = skill_level
+                if not profile.zone:
+                    profile.zone = zone
+
+            if not db.query(models.WelfareRecord).filter_by(worker_id=user.id).first():
+                db.add(models.WelfareRecord(
+                    worker_id=user.id,
+                    eshram_id=f"ES-100{user.id:04d}",
+                    insurance_policy_no=f"COOP-INS-{user.id:05d}",
+                    insurance_status="active",
+                    welfare_balance=round((w["jobs_done"] or 1) * 18.5, 2),
+                ))
 
         db.commit()
         print(f"Successfully processed {len(WORKERS_DATA)} workers. Created {created_count} new worker profiles.")

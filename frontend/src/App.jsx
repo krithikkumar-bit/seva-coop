@@ -11,6 +11,7 @@ import MyBookings from "./pages/MyBookings";
 import CustomerOverview from "./pages/CustomerOverview";
 import WorkerDashboard from "./pages/WorkerDashboard";
 import AdminDashboard from "./pages/AdminDashboard";
+import VerifyArtisan from "./pages/VerifyArtisan";
 import { ToastProvider } from "./components/ui";
 import { SceneDataProvider } from "./scene/SceneStore";
 import { SceneErrorBoundary, AppErrorBoundary } from "./scene/SceneErrorFallback";
@@ -55,6 +56,7 @@ function WorldRoutes() {
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/register" element={<AuthPage mode="register" />} />
           <Route path="/services" element={<Services />} />
+          <Route path="/verify-artisan/:gateCode" element={<VerifyArtisan />} />
           <Route
             path="/dashboard"
             element={

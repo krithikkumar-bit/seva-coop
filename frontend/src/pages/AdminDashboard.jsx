@@ -30,6 +30,7 @@ import api from "../api";
 import { useLang } from "../i18n";
 import DashboardShell from "../components/DashboardShell";
 import CategoryIcon from "../components/CategoryIcon";
+import FairnessSimulator from "../components/FairnessSimulator";
 import StatusBadge from "../components/StatusBadge";
 import { useToast } from "../components/ui";
 import { StatCard } from "./CustomerOverview";
@@ -51,6 +52,7 @@ export default function AdminDashboard() {
   const [grievances, setGrievances] = useState([]);
   const [ledger, setLedger] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [ledgerIntegrity, setLedgerIntegrity] = useState(null);
   const [services, setServices] = useState(FALLBACK_SERVICES);
   const [bookingFilter, setBookingFilter] = useState("all");
   const [skillTierPick, setSkillTierPick] = useState({});
@@ -74,6 +76,7 @@ export default function AdminDashboard() {
     api.get("/grievances").then((r) => setGrievances(Array.isArray(r.data) ? r.data : [])).catch(() => {});
     api.get("/payments/ledger").then((r) => setLedger(Array.isArray(r.data) ? r.data : [])).catch(() => {});
     api.get("/admin/audit-logs").then((r) => setAuditLogs(Array.isArray(r.data) ? r.data : [])).catch(() => {});
+    api.get("/admin/ledger-integrity").then((r) => setLedgerIntegrity(r.data)).catch(() => {});
     api.get("/services").then((r) => setServices(Array.isArray(r.data) && r.data.length > 0 ? r.data : FALLBACK_SERVICES)).catch(() => {});
   };
 
@@ -326,6 +329,8 @@ export default function AdminDashboard() {
               )}
             </div>
           </div>
+
+          <FairnessSimulator />
 
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="rounded-2xl border border-neutral-200 bg-white p-6 shadow-xs">
@@ -709,6 +714,57 @@ export default function AdminDashboard() {
             )}
           </div>
 
+          <div className="rounded-2xl border border-neutral-200 bg-white p-5 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-sm font-bold text-neutral-900">
+                <ShieldCheck className="h-4 w-4 text-emerald-700" />
+                <span>{tr("SHA-256 Tamper-Evident Chain Verification")}</span>
+                {ledgerIntegrity && (
+                  <span
+                    className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                      ledgerIntegrity.ledger_valid && ledgerIntegrity.audit_valid
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                        : "border-rose-200 bg-rose-50 text-rose-700"
+                    }`}
+                  >
+                    {ledgerIntegrity.ledger_valid && ledgerIntegrity.audit_valid
+                      ? tr("Chain Intact")
+                      : tr("Tamper Detected")}
+                  </span>
+                )}
+              </div>
+              {ledgerIntegrity && (
+                <p className="text-xs text-neutral-500">
+                  {tr("Ledger Entries:")} <strong>{ledgerIntegrity.ledger_entries_checked}</strong> ·{" "}
+                  {tr("Audit Events:")} <strong>{ledgerIntegrity.audit_entries_checked}</strong> ·{" "}
+                  <span className="font-mono text-[11px]">
+                    SHA256: {ledgerIntegrity.audit_head_hash?.slice(0, 16)}…
+                  </span>
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const r = await api.get("/admin/ledger-integrity");
+                  setLedgerIntegrity(r.data);
+                  toast(
+                    r.data.ledger_valid && r.data.audit_valid
+                      ? tr("SHA-256 Ledger & Audit chain verified with zero tampering!")
+                      : tr("Tamper alert: hash mismatch found!"),
+                    r.data.ledger_valid && r.data.audit_valid ? "success" : "error"
+                  );
+                } catch (ex) {
+                  toast(extractApiError(ex, "Integrity check failed"), "error");
+                }
+              }}
+              className="btn-primary-coop py-2 px-4 text-xs shrink-0"
+            >
+              {tr("Verify SHA-256 Chain")}
+            </button>
+          </div>
+
           <div className="grid gap-6 lg:grid-cols-2">
             <div className="rounded-2xl border border-neutral-200 bg-white p-6 shadow-xs">
               <h3 className="text-sm font-bold text-neutral-900 mb-3">{tr("3-Way Wage, Co-op Fee & Welfare Ledger")}</h3>
@@ -724,6 +780,7 @@ export default function AdminDashboard() {
                         <th>{tr("Wage (90%)")}</th>
                         <th>{tr("Co-op Fee (5%)")}</th>
                         <th>{tr("Welfare (5%)")}</th>
+                        <th>{tr("SHA-256")}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-neutral-100">
@@ -734,6 +791,9 @@ export default function AdminDashboard() {
                           <td className="text-emerald-700 font-semibold">{fmtINR(e.worker_wage)}</td>
                           <td>{fmtINR(e.coop_fee)}</td>
                           <td className="text-indigo-700 font-semibold">{fmtINR(e.welfare_contribution)}</td>
+                          <td className="font-mono text-[10px] text-neutral-500">
+                            {e.entry_hash ? `#${e.entry_hash.slice(0, 8)}` : "—"}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -749,7 +809,10 @@ export default function AdminDashboard() {
                   <div key={a.id} className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2">
                     <div className="flex justify-between font-semibold text-neutral-900">
                       <span>{a.action}</span>
-                      <span className="font-mono text-[10px] text-neutral-500">{a.created_at.slice(0, 19).replace("T", " ")}</span>
+                      <span className="font-mono text-[10px] text-neutral-500">
+                        {a.entry_hash ? `#${a.entry_hash.slice(0, 8)} · ` : ""}
+                        {a.created_at.slice(0, 19).replace("T", " ")}
+                      </span>
                     </div>
                     <p className="text-neutral-600">{a.actor_name} ({a.actor_role}) · {a.detail}</p>
                   </div>

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from audit import record_audit
+from audit import next_ledger_hashes, record_audit
 from database import get_db
 from ratelimit import limiter
 import models, schemas, security
@@ -72,6 +72,17 @@ def _record_ledger_and_welfare(
     welfare_contribution: float,
     actor: models.User,
 ):
+    prev_hash, entry_hash = next_ledger_hashes(
+        db,
+        payment_id=p.id,
+        booking_id=b.id,
+        worker_id=b.worker_id,
+        society_id=society_id,
+        gross_amount=p.amount,
+        worker_wage=worker_wage,
+        coop_fee=coop_fee,
+        welfare_contribution=welfare_contribution,
+    )
     db.add(models.LedgerEntry(
         payment_id=p.id,
         booking_id=b.id,
@@ -81,7 +92,10 @@ def _record_ledger_and_welfare(
         worker_wage=worker_wage,
         coop_fee=coop_fee,
         welfare_contribution=welfare_contribution,
+        prev_hash=prev_hash,
+        entry_hash=entry_hash,
     ))
+    db.flush()
     if b.worker_id:
         wrec = db.query(models.WelfareRecord).filter_by(worker_id=b.worker_id).first()
         if not wrec:
@@ -353,7 +367,7 @@ def ledger(
     q = db.query(models.LedgerEntry)
     if user.role == "worker":
         q = q.filter(models.LedgerEntry.worker_id == user.id)
-    entries = q.order_by(models.LedgerEntry.created_at.desc()).limit(limit).all()
+    entries = q.order_by(models.LedgerEntry.id.desc()).limit(limit).all()
     out = []
     for e in entries:
         b = db.get(models.Booking, e.booking_id)
@@ -371,6 +385,8 @@ def ledger(
             "worker_wage": e.worker_wage,
             "coop_fee": e.coop_fee,
             "welfare_contribution": e.welfare_contribution,
+            "prev_hash": e.prev_hash or "",
+            "entry_hash": e.entry_hash or "",
             "created_at": e.created_at.isoformat(),
         })
     return out

@@ -428,3 +428,10 @@ class GrievanceAction(BaseModel):
     @classmethod
     def _clean_note(cls, v: str) -> str:
         return sanitize_text(v)
+
+
+class DispatchSimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scenario: Literal["rush_hour", "zone_flood", "balanced"] = "rush_hour"
+    num_requests: int = Field(default=16, ge=6, le=30)
+    zone: Literal["All", "Central", "North", "South", "East", "West"] = "All"

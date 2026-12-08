@@ -1,4 +1,7 @@
-"""Workers router — phone numbers & ID proofs protected from public endpoints."""
+"""Workers router — phone numbers & ID proofs protected from public endpoints, plus verifiable QR gate-pass lookup."""
+import hashlib
+import hmac
+import re
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from sqlalchemy.orm import Session
@@ -9,6 +12,28 @@ import models, schemas, security
 from matching import rank_workers
 
 router = APIRouter(prefix="/workers", tags=["workers"])
+_GATE_PASS_RE = re.compile(r"^SC-(\d{1,8})-([A-F0-9]{10})$")
+
+
+def make_gate_pass_code(user_id: int) -> str:
+    tag = hmac.new(
+        security.SECRET_KEY.encode("utf-8"),
+        f"gatepass:{int(user_id)}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:10].upper()
+    return f"SC-{int(user_id):04d}-{tag}"
+
+
+def verify_gate_pass_hmac(gate_code: str) -> Optional[int]:
+    cleaned = (gate_code or "").strip().upper()
+    m = _GATE_PASS_RE.match(cleaned)
+    if not m:
+        return None
+    uid = int(m.group(1))
+    expected = make_gate_pass_code(uid)
+    if not hmac.compare_digest(expected, cleaned):
+        return None
+    return uid
 
 
 def serialize(
@@ -17,6 +42,7 @@ def serialize(
     dist=None,
     include_phone: bool = False,
     include_id_proof: bool = False,
+    include_gate_pass: bool = False,
 ):
     """Serialize a worker profile. Phone and ID proof are only included for authorized admin/self views."""
     result = {
@@ -43,6 +69,8 @@ def serialize(
         result["phone"] = p.user.phone
     if include_id_proof:
         result["id_proof_no"] = p.id_proof_no
+    if include_gate_pass:
+        result["gate_pass_code"] = p.gate_pass_code or make_gate_pass_code(p.user_id)
     return result
 
 
@@ -77,7 +105,7 @@ def my_profile(
     p = db.query(models.WorkerProfile).filter_by(user_id=user.id).first()
     if not p:
         raise HTTPException(404, "Worker profile not found")
-    return serialize(p, include_phone=True, include_id_proof=True)
+    return serialize(p, include_phone=True, include_id_proof=True, include_gate_pass=True)
 
 
 @router.put("/me")
@@ -102,7 +130,43 @@ def update_me(
         setattr(p, k, v)
     db.commit()
     db.refresh(p)
-    return serialize(p, include_phone=True, include_id_proof=True)
+    return serialize(p, include_phone=True, include_id_proof=True, include_gate_pass=True)
+
+
+@router.get("/verify/{gate_code}")
+@limiter.limit("60/minute")
+def verify_gate_pass(
+    request: Request,
+    gate_code: str = Path(..., min_length=8, max_length=32),
+    db: Session = Depends(get_db),
+):
+    """Privacy-safe public RWA Gate-Pass QR verification — never exposes phone, email, address, or ID proof."""
+    uid = verify_gate_pass_hmac(gate_code)
+    if uid is None:
+        raise HTTPException(404, "Invalid or unverified artisan gate pass")
+    p = (
+        db.query(models.WorkerProfile)
+        .filter_by(user_id=uid, verification_status="verified")
+        .first()
+    )
+    if not p:
+        raise HTTPException(404, "Invalid or unverified artisan gate pass")
+    expected_code = p.gate_pass_code or make_gate_pass_code(p.user_id)
+    if not hmac.compare_digest(expected_code.upper(), gate_code.strip().upper()):
+        raise HTTPException(404, "Gate pass revoked or invalid")
+    return {
+        "verified": True,
+        "gate_pass_code": expected_code,
+        "name": p.user.full_name,
+        "skill_level": p.skill_level or "Certified",
+        "society_name": p.society.name if p.society else "SevaCoop Federated Guild",
+        "society_registration_no": p.society.registration_no if p.society else "COOP-FED",
+        "zone": p.zone or "Central",
+        "skills": p.skills_list,
+        "avg_rating": p.avg_rating,
+        "jobs_done": p.jobs_done,
+        "availability": p.availability,
+    }
 
 
 @router.get("/{user_id}")

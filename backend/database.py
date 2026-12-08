@@ -27,6 +27,7 @@ _COLUMN_MIGRATIONS = {
         ("society_id", "INTEGER"),
         ("skill_level", "VARCHAR DEFAULT 'Certified'"),
         ("zone", "VARCHAR DEFAULT 'Central'"),
+        ("gate_pass_code", "VARCHAR DEFAULT ''"),
     ],
     "bookings": [
         ("zone", "VARCHAR DEFAULT 'Central'"),
@@ -38,6 +39,14 @@ _COLUMN_MIGRATIONS = {
         ("worker_wage", "FLOAT DEFAULT 0.0"),
         ("coop_fee", "FLOAT DEFAULT 0.0"),
         ("welfare_contribution", "FLOAT DEFAULT 0.0"),
+    ],
+    "ledger_entries": [
+        ("prev_hash", "VARCHAR DEFAULT ''"),
+        ("entry_hash", "VARCHAR DEFAULT ''"),
+    ],
+    "audit_logs": [
+        ("prev_hash", "VARCHAR DEFAULT ''"),
+        ("entry_hash", "VARCHAR DEFAULT ''"),
     ],
 }
 

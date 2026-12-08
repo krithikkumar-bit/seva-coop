@@ -11,7 +11,9 @@ import api from "../api";
 import { useLang } from "../i18n";
 import { useSceneData } from "../scene/SceneStore";
 import { Frame } from "../components/CustomerShell";
+import VoiceSearchButton from "../components/VoiceSearchButton";
 import { FALLBACK_SERVICES, fmtINR, getServiceImage, SERVICE_GROUPS } from "../lib/cn";
+import { parseVoiceIntent } from "../lib/voice";
 
 export function ServiceCard({ s, workerCount }) {
   const { tr, tService, tServiceDesc } = useLang();
@@ -63,14 +65,16 @@ export default function Services() {
   const { t, tr, tService } = useLang();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialGroup = searchParams.get("group") || "all";
+  const initialQ = searchParams.get("q") || "";
   const [services, setServices] = useState(null);
   const [workers, setWorkers] = useState([]);
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(initialQ);
   const [selectedGroup, setSelectedGroup] = useState(initialGroup);
   const { setSceneData } = useSceneData();
 
   useEffect(() => {
     setSelectedGroup(searchParams.get("group") || "all");
+    if (searchParams.has("q")) setQ(searchParams.get("q") || "");
   }, [searchParams]);
 
   useEffect(() => {
@@ -137,11 +141,21 @@ export default function Services() {
         <div className="relative w-full sm:w-80">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
           <input
-            className="w-full rounded-lg border border-neutral-300 bg-white pl-9 pr-4 py-2 text-sm text-neutral-900 placeholder:text-neutral-400"
+            className="w-full rounded-lg border border-neutral-300 bg-white pl-9 pr-10 py-2 text-sm text-neutral-900 placeholder:text-neutral-400"
             placeholder={tr("Search salon, spa, pest control, AC, RO...")}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
+          <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
+            <VoiceSearchButton
+              onTranscript={(txt) => {
+                const list = Array.isArray(services) && services.length ? services : FALLBACK_SERVICES;
+                const intent = parseVoiceIntent(txt, list, tService);
+                setSelectedGroup("all");
+                setQ(intent.service ? intent.service.name : txt);
+              }}
+            />
+          </div>
         </div>
       </div>
 

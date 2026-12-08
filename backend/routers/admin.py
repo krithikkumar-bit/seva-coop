@@ -6,12 +6,12 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from audit import record_audit
+from audit import record_audit, verify_hash_chains
 from database import get_db
-from matching import batch_allocate_pending, evaluate_fairness_vs_nearest
+from matching import batch_allocate_pending, evaluate_fairness_vs_nearest, simulate_dispatch
 from ratelimit import limiter
 import models, schemas, security
-from routers.workers import serialize as worker_serialize
+from routers.workers import make_gate_pass_code, serialize as worker_serialize
 from routers.bookings import booking_dict
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -114,7 +114,7 @@ def all_workers(
     q = db.query(models.WorkerProfile)
     if status:
         q = q.filter_by(verification_status=status)
-    return [worker_serialize(p, include_phone=True, include_id_proof=True) for p in q.limit(500).all()]
+    return [worker_serialize(p, include_phone=True, include_id_proof=True, include_gate_pass=True) for p in q.limit(500).all()]
 
 
 @router.post("/workers/onboard")
@@ -170,6 +170,7 @@ def society_assisted_onboard(
             id_proof_no=payload.id_proof_no,
             bio=payload.bio,
             verification_status="verified" if payload.auto_verify else "pending",
+            gate_pass_code=make_gate_pass_code(new_user.id) if payload.auto_verify else "",
         )
         db.add(prof)
         db.add(models.WelfareRecord(
@@ -188,7 +189,7 @@ def society_assisted_onboard(
         db.rollback()
         raise HTTPException(400, "Could not onboard artisan — duplicate email or phone.")
     db.refresh(prof)
-    return worker_serialize(prof, include_phone=True, include_id_proof=True)
+    return worker_serialize(prof, include_phone=True, include_id_proof=True, include_gate_pass=True)
 
 
 @router.post("/workers/{profile_id}/verify")
@@ -204,6 +205,10 @@ def verify_worker(
     if not p:
         raise HTTPException(404, "Profile not found")
     p.verification_status = body.status
+    if body.status == "verified" and not p.gate_pass_code:
+        p.gate_pass_code = make_gate_pass_code(p.user_id)
+    elif body.status == "rejected":
+        p.gate_pass_code = ""
     if body.skill_level:
         p.skill_level = body.skill_level
     if body.society_id is not None:
@@ -219,7 +224,7 @@ def verify_worker(
         detail=f"status={p.verification_status}, skill_level={p.skill_level}",
     )
     db.commit()
-    return worker_serialize(p, include_phone=True, include_id_proof=True)
+    return worker_serialize(p, include_phone=True, include_id_proof=True, include_gate_pass=True)
 
 
 @router.get("/bookings")
@@ -269,6 +274,34 @@ def fairness_evaluation(
     return evaluate_fairness_vs_nearest(db)
 
 
+@router.post("/simulate-dispatch")
+@limiter.limit("30/minute")
+def dispatch_simulation(
+    request: Request,
+    payload: schemas.DispatchSimRequest,
+    user: models.User = Depends(security.require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Run live 2D spatial simulation comparing Nearest-Worker Greedy vs F-Aware + Hungarian."""
+    return simulate_dispatch(
+        db,
+        scenario=payload.scenario,
+        num_requests=payload.num_requests,
+        zone_filter=payload.zone,
+    )
+
+
+@router.get("/ledger-integrity")
+@limiter.limit("30/minute")
+def ledger_integrity(
+    request: Request,
+    user: models.User = Depends(security.require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Verify unbroken SHA-256 hash links across LedgerEntry and AuditLog tables."""
+    return verify_hash_chains(db)
+
+
 @router.get("/audit-logs")
 @limiter.limit("60/minute")
 def get_audit_logs(
@@ -277,7 +310,7 @@ def get_audit_logs(
     user: models.User = Depends(security.require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    rows = db.query(models.AuditLog).order_by(models.AuditLog.created_at.desc()).limit(limit).all()
+    rows = db.query(models.AuditLog).order_by(models.AuditLog.id.desc()).limit(limit).all()
     out = []
     for r in rows:
         actor = db.get(models.User, r.actor_id) if r.actor_id else None
@@ -289,6 +322,8 @@ def get_audit_logs(
             "target_type": r.target_type,
             "target_id": r.target_id,
             "detail": r.detail,
+            "prev_hash": r.prev_hash or "",
+            "entry_hash": r.entry_hash or "",
             "created_at": r.created_at.isoformat(),
         })
     return out

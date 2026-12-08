@@ -8,12 +8,16 @@ import {
   IndianRupee,
   KeyRound,
   LayoutDashboard,
+  Printer,
+  QrCode,
   ShieldCheck,
   Star,
   TrendingUp,
   UserCog,
+  Volume2,
   Wallet,
 } from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
 import {
   ResponsiveContainer,
   BarChart,
@@ -33,6 +37,7 @@ import Stars from "../components/Stars";
 import { Avatar, useToast } from "../components/ui";
 import { StatCard } from "./CustomerOverview";
 import { cn, extractApiError, FALLBACK_SERVICES, fmtINR } from "../lib/cn";
+import { speakText } from "../lib/voice";
 import { useSceneData } from "../scene/SceneStore";
 
 const JOB_TIMELINE_STEPS = [
@@ -96,8 +101,8 @@ function JobTimeline({ status }) {
   );
 }
 
-function JobRow({ b, onAct, onStartOtp, onComplete, onRateCustomer }) {
-  const { tr, tService } = useLang();
+function JobRow({ b, onAct, onStartOtp, onComplete, onRateCustomer, onSpeak }) {
+  const { tr, tService, lang } = useLang();
   return (
     <div className="rounded-2xl border border-neutral-200 bg-white p-5 shadow-xs transition hover:border-neutral-300">
       <div className="flex flex-col gap-4 md:flex-row md:items-center">
@@ -147,6 +152,15 @@ function JobRow({ b, onAct, onStartOtp, onComplete, onRateCustomer }) {
           </div>
 
           <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => onSpeak(b, lang, tService, tr)}
+              title={tr("Listen to job details")}
+              className="btn-secondary-coop py-1.5 px-2.5 text-xs"
+            >
+              <Volume2 className="h-3.5 w-3.5 text-indigo-600" />
+              <span>{tr("Listen")}</span>
+            </button>
             {b.status === "PENDING" && (
               <>
                 <button type="button" onClick={() => onAct(b, "accept")} className="btn-primary-coop py-1.5 px-3.5 text-xs">
@@ -203,6 +217,7 @@ export default function WorkerDashboard() {
   const [rateJob, setRateJob] = useState(null);
   const [custStars, setCustStars] = useState(5);
   const [custComment, setCustComment] = useState("");
+  const [showQrPass, setShowQrPass] = useState(false);
   const { setSceneData } = useSceneData();
 
   const load = () => {
@@ -331,6 +346,32 @@ export default function WorkerDashboard() {
     }));
   }, [earnings]);
 
+  const handleSpeakJob = (job, lCode, tSvc, tFun) => {
+    const msg = `${tSvc(job.service_name)}. ${tFun("Service Zone")}: ${tFun(job.zone || "Central")}. ${tFun("Address:")} ${job.address}. ${tFun("Customer:")} ${job.customer_name || tFun("Customer")}. ${tFun("Your Payout (90%):")} ₹${Math.round((job.estimated_cost || 0) * 0.9)}.`;
+    if (!speakText(msg, lCode)) {
+      toast(tr("Speech playback is not supported in this browser."), "error");
+    }
+  };
+
+  const sharedJobHandlers = {
+    onAct: act,
+    onStartOtp: (x) => {
+      setCheckinOtp("");
+      setCheckinJob(x);
+    },
+    onComplete: (x) => {
+      setCheckoutOtp("");
+      setFinalCost(x.estimated_cost);
+      setComplete(x);
+    },
+    onRateCustomer: (x) => {
+      setCustStars(5);
+      setCustComment("");
+      setRateJob(x);
+    },
+    onSpeak: handleSpeakJob,
+  };
+
   const nav = [
     { key: "overview", label: t("overview"), icon: <LayoutDashboard className="h-4 w-4" /> },
     { key: "jobs", label: t("myJobs"), icon: <ClipboardList className="h-4 w-4" /> },
@@ -390,6 +431,16 @@ export default function WorkerDashboard() {
                     <p className="mt-0.5 text-xs text-neutral-400">
                       {(profile.skills || []).map(tService).join(", ")}
                     </p>
+                    {profile.gate_pass_code && (
+                      <button
+                        type="button"
+                        onClick={() => setShowQrPass(true)}
+                        className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-100 transition"
+                      >
+                        <QrCode className="h-3.5 w-3.5" />
+                        <span>{tr("QR Gate Pass")}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -457,25 +508,7 @@ export default function WorkerDashboard() {
             ) : (
               <div className="space-y-4">
                 {[...requests, ...activeJobs].map((b) => (
-                  <JobRow
-                    key={b.id}
-                    b={b}
-                    onAct={act}
-                    onStartOtp={(x) => {
-                      setCheckinOtp("");
-                      setCheckinJob(x);
-                    }}
-                    onComplete={(x) => {
-                      setCheckoutOtp("");
-                      setFinalCost(x.estimated_cost);
-                      setComplete(x);
-                    }}
-                    onRateCustomer={(x) => {
-                      setCustStars(5);
-                      setCustComment("");
-                      setRateJob(x);
-                    }}
-                  />
+                  <JobRow key={b.id} b={b} {...sharedJobHandlers} />
                 ))}
               </div>
             )}
@@ -491,27 +524,7 @@ export default function WorkerDashboard() {
               <p className="text-sm font-bold text-neutral-800">{tr("No jobs yet")}</p>
             </div>
           ) : (
-            list.map((b) => (
-              <JobRow
-                key={b.id}
-                b={b}
-                onAct={act}
-                onStartOtp={(x) => {
-                  setCheckinOtp("");
-                  setCheckinJob(x);
-                }}
-                onComplete={(x) => {
-                  setCheckoutOtp("");
-                  setFinalCost(x.estimated_cost);
-                  setComplete(x);
-                }}
-                onRateCustomer={(x) => {
-                  setCustStars(5);
-                  setCustComment("");
-                  setRateJob(x);
-                }}
-              />
-            ))
+            list.map((b) => <JobRow key={b.id} b={b} {...sharedJobHandlers} />)
           )}
         </div>
       )}
@@ -914,6 +927,52 @@ export default function WorkerDashboard() {
             <button onClick={submitCustomerRating} className="btn-primary-coop w-full py-2.5 justify-center text-sm">
               {tr("Submit Customer Rating")}
             </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* Modal: Verifiable QR Digital Co-op Gate Pass */}
+      {showQrPass && profile?.gate_pass_code && (
+        <Modal
+          title={tr("Cooperative Artisan QR Gate Pass")}
+          description={`${profile.name} · ${profile.gate_pass_code}`}
+          onClose={() => setShowQrPass(false)}
+        >
+          <div className="space-y-4 text-center">
+            <div className="mx-auto inline-flex flex-col items-center rounded-2xl border-2 border-emerald-500 bg-white p-5 shadow-xs">
+              <QRCodeSVG
+                value={`${window.location.origin}/verify-artisan/${profile.gate_pass_code}`}
+                size={184}
+                level="M"
+              />
+              <p className="mt-3 font-mono text-xs font-bold text-neutral-900">{profile.gate_pass_code}</p>
+              <p className="text-[11px] font-semibold text-emerald-700 mt-0.5">
+                {profile.verification_status === "verified"
+                  ? `${tr(profile.skill_level || "Certified")} · ${profile.society_name || "SevaCoop"}`
+                  : tr("Pending Verification")}
+              </p>
+            </div>
+            <p className="text-xs text-neutral-500">
+              {tr("Customers and security guards can scan this QR code to verify identity & guild membership without viewing personal phone/ID details.")}
+            </p>
+            <div className="flex gap-2">
+              <a
+                href={`/verify-artisan/${profile.gate_pass_code}`}
+                target="_blank"
+                rel="noreferrer"
+                className="btn-secondary-coop flex-1 justify-center py-2 text-xs"
+              >
+                {tr("Preview Gate Pass")}
+              </a>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="btn-primary-coop flex-1 justify-center py-2 text-xs"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span>{tr("Print Pass")}</span>
+              </button>
+            </div>
           </div>
         </Modal>
       )}

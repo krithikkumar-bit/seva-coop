@@ -3,8 +3,10 @@ import { Link, useNavigate } from "react-router-dom";
 import { MapPin, Menu, Search, UserCircle2, X } from "lucide-react";
 import Brand from "./Brand";
 import LangSelect from "./LangSelect";
+import VoiceSearchButton from "./VoiceSearchButton";
 import { useLang } from "../i18n";
 import { FALLBACK_SERVICES, fmtINR, getServiceImage } from "../lib/cn";
+import { parseVoiceIntent } from "../lib/voice";
 
 const CITIES = ["Delhi NCR", "Bengaluru", "Mumbai", "Pune", "Hyderabad", "Chennai", "Kolkata"];
 
@@ -57,8 +59,21 @@ export function PublicHeader() {
               setSearchOpen(true);
             }}
             placeholder={tr("Search for 'AC repair', 'Electrician', 'Plumber'...")}
-            className="w-full rounded-lg border border-neutral-200 bg-neutral-50 pl-9 pr-4 py-2 text-xs text-neutral-900 placeholder:text-neutral-400 focus:bg-white focus:border-neutral-900 focus:outline-none"
+            className="w-full rounded-lg border border-neutral-200 bg-neutral-50 pl-9 pr-10 py-2 text-xs text-neutral-900 placeholder:text-neutral-400 focus:bg-white focus:border-neutral-900 focus:outline-none"
           />
+          <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
+            <VoiceSearchButton
+              onTranscript={(txt) => {
+                const intent = parseVoiceIntent(txt, FALLBACK_SERVICES, tService);
+                if (intent.service) {
+                  nav(`/services?q=${encodeURIComponent(intent.service.name)}`);
+                } else {
+                  setSearchQ(txt);
+                  setSearchOpen(true);
+                }
+              }}
+            />
+          </div>
 
           {searchOpen && searchQ.trim().length > 0 && (
             <div className="absolute left-0 right-0 top-full mt-1.5 rounded-xl border border-neutral-200 bg-white p-2 shadow-glass z-50">

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useParams, Link } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams, Link } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowRight,
@@ -16,6 +16,7 @@ import api from "../api";
 import { useLang } from "../i18n";
 import CustomerShell from "../components/CustomerShell";
 import CategoryIcon from "../components/CategoryIcon";
+import VoiceSearchButton from "../components/VoiceSearchButton";
 import { Skeleton } from "../components/ui";
 import { cn, extractApiError, FALLBACK_SERVICES, fmtINR, getServiceImage } from "../lib/cn";
 import { useSceneData } from "../scene/SceneStore";
@@ -31,6 +32,7 @@ const TIME_SLOTS = [
 
 export default function BookService() {
   const { serviceId } = useParams();
+  const [searchParams] = useSearchParams();
   const nav = useNavigate();
   const { t, tr, tService, lang } = useLang();
   const [service, setService] = useState(undefined);
@@ -38,13 +40,15 @@ export default function BookService() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const today = new Date().toISOString().slice(0, 10);
+  const qZone = searchParams.get("zone");
+  const initZone = ["Central", "North", "South", "East", "West"].includes(qZone) ? qZone : "Central";
   const [form, setForm] = useState({
     date: today,
     time: "10:30",
     address: "",
-    zone: "Central",
+    zone: initZone,
     notes: "",
-    is_emergency: false,
+    is_emergency: searchParams.get("urgent") === "1",
     worker_id: "",
     lat: null,
     lng: null,
@@ -213,9 +217,15 @@ export default function BookService() {
 
             {/* Step 2: Address */}
             <div className="space-y-3">
-              <label className="block text-xs font-bold uppercase tracking-wider text-neutral-500">
-                {tr("2. Service Address")}
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold uppercase tracking-wider text-neutral-500">
+                  {tr("2. Service Address")}
+                </label>
+                <VoiceSearchButton
+                  compact={false}
+                  onTranscript={(txt) => setForm((f) => ({ ...f, address: f.address ? `${f.address}, ${txt}` : txt }))}
+                />
+              </div>
               <textarea
                 rows={2}
                 value={form.address}
@@ -257,9 +267,15 @@ export default function BookService() {
 
             {/* Step 3: Notes & Emergency */}
             <div className="space-y-3">
-              <label className="block text-xs font-bold uppercase tracking-wider text-neutral-500">
-                {tr("3. Instructions (Optional)")}
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold uppercase tracking-wider text-neutral-500">
+                  {tr("3. Instructions (Optional)")}
+                </label>
+                <VoiceSearchButton
+                  compact={false}
+                  onTranscript={(txt) => setForm((f) => ({ ...f, notes: f.notes ? `${f.notes} ${txt}` : txt }))}
+                />
+              </div>
               <textarea
                 rows={2}
                 value={form.notes}

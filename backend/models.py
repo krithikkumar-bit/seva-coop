@@ -57,6 +57,7 @@ class WorkerProfile(Base):
     lng = Column(Float, default=0.0)
     availability = Column(String, default="available")  # available | busy | offline
     verification_status = Column(String, default="pending")  # pending | verified | rejected
+    gate_pass_code = Column(String, default="")
     id_proof_no = Column(String, default="")
     rating_sum = Column(Float, default=0.0)
     rating_count = Column(Integer, default=0)
@@ -122,6 +123,8 @@ class LedgerEntry(Base):
     worker_wage = Column(Float, default=0.0)
     coop_fee = Column(Float, default=0.0)
     welfare_contribution = Column(Float, default=0.0)
+    prev_hash = Column(String, default="")
+    entry_hash = Column(String, default="")
     created_at = Column(DateTime, default=dt.datetime.utcnow)
 
 
@@ -191,6 +194,8 @@ class AuditLog(Base):
     target_type = Column(String, default="")
     target_id = Column(String, default="")
     detail = Column(Text, default="")
+    prev_hash = Column(String, default="")
+    entry_hash = Column(String, default="")
     created_at = Column(DateTime, default=dt.datetime.utcnow)
 
 

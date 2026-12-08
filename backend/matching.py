@@ -331,3 +331,225 @@ def evaluate_fairness_vs_nearest(db) -> dict:
         },
         "fairness_gain_pct": gain_pct,
     }
+
+
+_ZONE_COORDS = {
+    "Central": (12.9716, 77.5946),
+    "North": (13.0358, 77.5970),
+    "South": (12.9141, 77.6101),
+    "East": (12.9784, 77.6408),
+    "West": (12.9719, 77.5301),
+}
+
+
+def _coord_for_worker(w: models.WorkerProfile, idx: int) -> tuple[float, float]:
+    if (
+        w.lat
+        and w.lng
+        and abs(w.lat - 12.9716) < 0.6
+        and abs(w.lng - 77.5946) < 0.6
+    ):
+        return float(w.lat), float(w.lng)
+    base_lat, base_lng = _ZONE_COORDS.get(w.zone or "Central", _ZONE_COORDS["Central"])
+    # Deterministic urban spread (~1.9 km radius) around the worker's assigned metro zone hub
+    dlat = ((idx % 5) - 2) * 0.0085
+    dlng = (((idx * 3) % 5) - 2) * 0.0085
+    return base_lat + dlat, base_lng + dlng
+
+
+def simulate_dispatch(
+    db,
+    scenario: str = "rush_hour",
+    num_requests: int = 16,
+    zone_filter: str = "All",
+) -> dict:
+    """Interactive 2D spatial simulation: Nearest-Worker Greedy vs F-Aware + Hungarian Batch."""
+    q = db.query(models.WorkerProfile).filter_by(verification_status="verified")
+    all_workers = q.order_by(models.WorkerProfile.id.asc()).limit(24).all()
+    if zone_filter != "All":
+        z_workers = [w for w in all_workers if (w.zone or "Central") == zone_filter]
+        workers = z_workers if len(z_workers) >= 3 else all_workers[:12]
+    else:
+        workers = all_workers[:16]
+
+    if not workers:
+        return {
+            "scenario": scenario,
+            "zone": zone_filter,
+            "workers": [],
+            "tasks": [],
+            "baseline_summary": {"jains_fairness_index": 1.0, "workers_with_zero_jobs": 0, "max_load": 0, "avg_distance_km": 0.0, "allocated": 0},
+            "fair_summary": {"jains_fairness_index": 1.0, "workers_with_zero_jobs": 0, "max_load": 0, "avg_distance_km": 0.0, "allocated": 0, "fairness_gain_pct": 0.0},
+        }
+
+    w_coords = {w.user_id: _coord_for_worker(w, idx) for idx, w in enumerate(workers)}
+    jobs_map = _jobs_7d_by_worker(db)
+
+    # Pick service categories actually represented among selected artisans so matches stay meaningful
+    avail_skills = []
+    for w in workers:
+        for s in w.skills_list:
+            if s not in avail_skills:
+                avail_skills.append(s)
+    if not avail_skills:
+        avail_skills = ["Electrician", "Plumber"]
+
+    zones_seq = list(_ZONE_COORDS.keys())
+    focus_zone = zone_filter if zone_filter != "All" else "South"
+    hotspot_lat, hotspot_lng = _ZONE_COORDS[focus_zone]
+
+    sim_tasks = []
+    offsets = [
+        (0.004, 0.003), (-0.005, 0.004), (0.003, -0.004), (-0.004, -0.003),
+        (0.007, 0.001), (-0.002, 0.006), (0.001, -0.006), (-0.006, -0.001),
+    ]
+    for idx in range(num_requests):
+        if scenario == "zone_flood" or (scenario == "rush_hour" and idx % 3 != 0):
+            z = focus_zone
+            base_lat, base_lng = hotspot_lat, hotspot_lng
+        else:
+            z = zones_seq[idx % len(zones_seq)]
+            base_lat, base_lng = _ZONE_COORDS[z]
+        ox, oy = offsets[idx % len(offsets)]
+        ring = 1.0 + (idx // len(offsets)) * 0.45
+        tlat = round(base_lat + ox * ring, 5)
+        tlng = round(base_lng + oy * ring, 5)
+        svc = avail_skills[idx % len(avail_skills)]
+        sim_tasks.append({"idx": idx, "service": svc, "zone": z, "lat": tlat, "lng": tlng})
+
+    base_loads = {w.user_id: 0 for w in workers}
+    fair_loads = {w.user_id: 0 for w in workers}
+    base_history = {w.user_id: jobs_map.get(w.user_id, 0) for w in workers}
+    fair_history = {w.user_id: jobs_map.get(w.user_id, 0) for w in workers}
+
+    task_results = {}
+    base_dists, fair_dists = [], []
+
+    # 1) Nearest-Worker Greedy Baseline
+    for t in sim_tasks:
+        eligible = [w for w in workers if t["service"].lower() in [s.lower() for s in w.skills_list]] or workers
+        chosen = min(
+            eligible,
+            key=lambda w: haversine_km(t["lat"], t["lng"], *w_coords[w.user_id]) or 9999.0,
+        )
+        d = haversine_km(t["lat"], t["lng"], *w_coords[chosen.user_id]) or 0.0
+        base_loads[chosen.user_id] += 1
+        base_history[chosen.user_id] += 1
+        base_dists.append(d)
+        task_results[t["idx"]] = {
+            "task_idx": t["idx"],
+            "service": t["service"],
+            "zone": t["zone"],
+            "lat": t["lat"],
+            "lng": t["lng"],
+            "baseline_worker_id": chosen.user_id,
+            "baseline_dist_km": round(d, 2),
+            "fair_worker_id": None,
+            "fair_dist_km": 0.0,
+            "fair_score": 0.0,
+        }
+
+    # 2) F-Aware + Hungarian Optimal Simultaneous Waves
+    wave_size = max(1, min(len(workers), 8))
+    for start in range(0, len(sim_tasks), wave_size):
+        wave = sim_tasks[start : start + wave_size]
+        avg_hist = sum(fair_history.values()) / max(len(workers), 1)
+        cost_matrix = []
+        lookup = {}
+        for ti, t in enumerate(wave):
+            row = []
+            for wi, w in enumerate(workers):
+                has_skill = t["service"].lower() in [s.lower() for s in w.skills_list]
+                if not has_skill and any(t["service"].lower() in [s.lower() for s in x.skills_list] for x in workers):
+                    row.append(_UNMATCHABLE)
+                    continue
+                wlat, wlng = w_coords[w.user_id]
+                dist = haversine_km(t["lat"], t["lng"], wlat, wlng)
+                proximity = 0.5 if dist is None else max(0.0, 1.0 - dist / 25.0)
+                rating = (w.avg_rating / 5.0) if w.rating_count else 0.6
+                avail_s = {"available": 1.0, "busy": 0.4}.get(w.availability, 0.5)
+                fairness = compute_fairness_term(fair_history[w.user_id], avg_hist)
+                sc = round(
+                    WEIGHTS["skill"] * (1.0 if has_skill else 0.2)
+                    + WEIGHTS["proximity"] * proximity
+                    + WEIGHTS["rating"] * rating
+                    + WEIGHTS["availability"] * avail_s
+                    + WEIGHTS["fairness"] * fairness,
+                    4,
+                )
+                lookup[(ti, wi)] = (sc, round(dist or 0.0, 2))
+                row.append(round(10.0 - sc, 6))
+            cost_matrix.append(row)
+
+        for ti, wi, _ in hungarian_assign(cost_matrix):
+            t = wave[ti]
+            w = workers[wi]
+            sc, d = lookup[(ti, wi)]
+            fair_loads[w.user_id] += 1
+            fair_history[w.user_id] += 1
+            fair_dists.append(d)
+            task_results[t["idx"]]["fair_worker_id"] = w.user_id
+            task_results[t["idx"]]["fair_dist_km"] = d
+            task_results[t["idx"]]["fair_score"] = sc
+
+    # Normalize coordinates onto [8, 92] 2D plane for clean SVG plotting
+    all_lats = [p[0] for p in w_coords.values()] + [t["lat"] for t in sim_tasks]
+    all_lngs = [p[1] for p in w_coords.values()] + [t["lng"] for t in sim_tasks]
+    min_lat, max_lat = min(all_lats), max(all_lats)
+    min_lng, max_lng = min(all_lngs), max(all_lngs)
+    lat_span = max(max_lat - min_lat, 0.02)
+    lng_span = max(max_lng - min_lng, 0.02)
+
+    def _to_xy(lat_v: float, lng_v: float) -> tuple[float, float]:
+        x = 8.0 + ((lng_v - min_lng) / lng_span) * 84.0
+        y = 92.0 - ((lat_v - min_lat) / lat_span) * 84.0
+        return round(x, 2), round(y, 2)
+
+    worker_out = []
+    for w in workers:
+        wx, wy = _to_xy(*w_coords[w.user_id])
+        worker_out.append({
+            "user_id": w.user_id,
+            "name": w.user.full_name,
+            "skill_level": w.skill_level or "Certified",
+            "zone": w.zone or "Central",
+            "x": wx,
+            "y": wy,
+            "initial_jobs_7d": jobs_map.get(w.user_id, 0),
+            "baseline_jobs": base_loads[w.user_id],
+            "fair_jobs": fair_loads[w.user_id],
+        })
+
+    task_out = []
+    for t_idx in range(len(sim_tasks)):
+        item = task_results[t_idx]
+        tx, ty = _to_xy(item["lat"], item["lng"])
+        item["x"] = tx
+        item["y"] = ty
+        task_out.append(item)
+
+    base_jfi = _jains_fairness_index([float(v) for v in base_loads.values()])
+    fair_jfi = _jains_fairness_index([float(v) for v in fair_loads.values()])
+    gain_pct = round(((fair_jfi - base_jfi) / max(base_jfi, 0.01)) * 100.0, 2)
+
+    return {
+        "scenario": scenario,
+        "zone": zone_filter,
+        "workers": worker_out,
+        "tasks": task_out,
+        "baseline_summary": {
+            "jains_fairness_index": base_jfi,
+            "workers_with_zero_jobs": sum(1 for v in base_loads.values() if v == 0),
+            "max_load": max(base_loads.values()) if base_loads else 0,
+            "avg_distance_km": round(sum(base_dists) / max(len(base_dists), 1), 2),
+            "allocated": len(base_dists),
+        },
+        "fair_summary": {
+            "jains_fairness_index": fair_jfi,
+            "workers_with_zero_jobs": sum(1 for v in fair_loads.values() if v == 0),
+            "max_load": max(fair_loads.values()) if fair_loads else 0,
+            "avg_distance_km": round(sum(fair_dists) / max(len(fair_dists), 1), 2),
+            "allocated": len(fair_dists),
+            "fairness_gain_pct": gain_pct,
+        },
+    }

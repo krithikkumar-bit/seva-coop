@@ -8,7 +8,7 @@ Customers and workers create their own accounts through the Register page.
 import os
 from database import SessionLocal
 import models
-from security import hash_password, verify_password
+from security import hash_password, is_strong_seed_password, verify_password
 
 SERVICES = [
     ("Electrician", "बिजली मिस्त्री", "⚡", "Wiring, repairs, appliance installation", 350),
@@ -68,13 +68,7 @@ def run_seed():
         email = os.getenv("ADMIN_EMAIL", "").strip().lower()
         password = os.getenv("ADMIN_PASSWORD", "")
         if email and password:
-            is_weak = (
-                len(password) < 12
-                or password.lower() in {"123456#*", "change_this_to_a_strong_password", "admin123", "password"}
-                or not any(c.isalpha() for c in password)
-                or not any(c.isdigit() for c in password)
-            )
-            if is_weak:
+            if not is_strong_seed_password(password):
                 print(
                     "WARNING: ADMIN_PASSWORD is too weak (require >= 12 chars with letters & digits) - admin not created."
                 )
@@ -94,10 +88,9 @@ def run_seed():
         elif not db.query(models.User).filter_by(role="admin").first():
             print("WARNING: no admin exists. Set ADMIN_EMAIL and ADMIN_PASSWORD in backend/.env and restart.")
 
-        # Seed initial verified cooperative artisans if none exist
-        if not db.query(models.WorkerProfile).first():
+        # Seed initial verified cooperative artisans (or sync DEMO_WORKER_PASSWORD when set)
+        if not db.query(models.WorkerProfile).first() or os.getenv("DEMO_WORKER_PASSWORD", "").strip():
             from seed_workers import seed_workers
             seed_workers()
-            print("Initial cooperative artisans seeded.")
     finally:
         db.close()

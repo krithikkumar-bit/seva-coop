@@ -14,7 +14,28 @@ load_dotenv()
 from database import get_db  # noqa: E402
 import models  # noqa: E402
 
-_PLACEHOLDER_MARKERS = ("change-this", "replace_me", "replace-me", "your-secret", "dev-secret")
+_PLACEHOLDER_MARKERS = ("change-this", "change_this", "replace_me", "replace-me", "your-secret", "dev-secret")
+_WEAK_SEED_PASSWORDS = {
+    "123456#*",
+    "change_this_to_a_strong_password",
+    "admin123",
+    "password",
+    "password123",
+    "12345678",
+    "worker123",
+    "sevacoop123",
+}
+
+
+def is_strong_seed_password(raw: str) -> bool:
+    pw = (raw or "").strip()
+    return (
+        len(pw) >= 12
+        and pw.lower() not in _WEAK_SEED_PASSWORDS
+        and not any(m in pw.lower() for m in _PLACEHOLDER_MARKERS)
+        and any(c.isalpha() for c in pw)
+        and any(c.isdigit() for c in pw)
+    )
 
 
 def validate_secret_key(raw: str) -> str:
@@ -40,11 +61,11 @@ oauth2 = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"dummy-timing-guard-key", bcrypt.gensalt(rounds=12)).decode("utf-8")
 
 
-def hash_password(p: str) -> str:
+def hash_password(p: str, rounds: int = 12) -> str:
     raw = p.encode("utf-8")
     if len(raw) > 72:
         raise ValueError("Password must not exceed 72 bytes")
-    return bcrypt.hashpw(raw, bcrypt.gensalt(rounds=12)).decode("utf-8")
+    return bcrypt.hashpw(raw, bcrypt.gensalt(rounds=rounds)).decode("utf-8")
 
 
 def verify_password(p: str, h: str) -> bool:

@@ -6,7 +6,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import database, models
-from security import hash_password
+from routers.workers import make_gate_pass_code
+from security import hash_password, is_strong_seed_password, verify_password
 
 WORKERS_DATA = [
     # 1. Electrician + AC Technician
@@ -545,36 +546,90 @@ WORKERS_DATA = [
 def seed_workers():
     db = database.SessionLocal()
     try:
+        raw_demo_pw = os.getenv("DEMO_WORKER_PASSWORD", "").strip()
+        valid_demo_pw = None
+        if raw_demo_pw:
+            if not is_strong_seed_password(raw_demo_pw):
+                print(
+                    "WARNING: DEMO_WORKER_PASSWORD is too weak (require >= 12 chars with letters & digits) - existing demo worker passwords preserved."
+                )
+            else:
+                valid_demo_pw = raw_demo_pw
+
         societies = db.query(models.CooperativeSociety).order_by(models.CooperativeSociety.id.asc()).all()
         zones = ["Central", "North", "South", "East", "West"]
+
+        emails = [w["email"].lower() for w in WORKERS_DATA]
+        phones = [w["phone"] for w in WORKERS_DATA]
+        existing_users = db.query(models.User).filter(
+            (models.User.email.in_(emails)) | (models.User.phone.in_(phones))
+        ).all()
+        by_email = {u.email.lower(): u for u in existing_users if u.email}
+        by_phone = {u.phone: u for u in existing_users if u.phone}
+
+        uids = [u.id for u in existing_users]
+        profiles_by_uid = (
+            {p.user_id: p for p in db.query(models.WorkerProfile).filter(models.WorkerProfile.user_id.in_(uids)).all()}
+            if uids
+            else {}
+        )
+        welfare_uids = (
+            {r[0] for r in db.query(models.WelfareRecord.worker_id).filter(models.WelfareRecord.worker_id.in_(uids)).all()}
+            if uids
+            else set()
+        )
+
+        # Fast-path guard for Vercel cold starts when all 32 demo workers & metadata are already synced
+        first_u = by_email.get(WORKERS_DATA[0]["email"].lower())
+        last_u = by_email.get(WORKERS_DATA[-1]["email"].lower())
+        if (
+            first_u
+            and last_u
+            and len(profiles_by_uid) >= len(WORKERS_DATA)
+            and len(welfare_uids) >= len(WORKERS_DATA)
+            and profiles_by_uid.get(first_u.id)
+            and profiles_by_uid[first_u.id].society_id is not None
+            and profiles_by_uid[first_u.id].gate_pass_code
+            and profiles_by_uid.get(last_u.id)
+            and profiles_by_uid[last_u.id].society_id is not None
+            and profiles_by_uid[last_u.id].gate_pass_code
+        ):
+            if not valid_demo_pw or (
+                verify_password(valid_demo_pw, first_u.password_hash)
+                and verify_password(valid_demo_pw, last_u.password_hash)
+            ):
+                return
+
         created_count = 0
+        synced_pw_count = 0
         for idx, w in enumerate(WORKERS_DATA):
-            existing_user = db.query(models.User).filter(
-                (models.User.phone == w["phone"]) | (models.User.email == w["email"])
-            ).first()
+            existing_user = by_email.get(w["email"].lower()) or by_phone.get(w["phone"])
 
             if not existing_user:
-                seed_pw = os.getenv("DEMO_WORKER_PASSWORD", "").strip() or secrets.token_urlsafe(24)
+                pw_plain = valid_demo_pw or secrets.token_urlsafe(24)
                 user = models.User(
                     full_name=w["name"],
                     phone=w["phone"],
-                    email=w["email"],
-                    password_hash=hash_password(seed_pw),
+                    email=w["email"].lower(),
+                    password_hash=hash_password(pw_plain, rounds=10),
                     role="worker",
-                    language="en"
+                    language="en",
                 )
                 db.add(user)
-                db.commit()
-                db.refresh(user)
+                db.flush()
+                synced_pw_count += 1
             else:
                 user = existing_user
+                if valid_demo_pw and user.role == "worker" and not verify_password(valid_demo_pw, user.password_hash):
+                    user.password_hash = hash_password(valid_demo_pw, rounds=10)
+                    synced_pw_count += 1
 
             soc_id = societies[idx % len(societies)].id if societies else None
             zone = zones[idx % len(zones)]
             exp = w["experience"]
             skill_level = "Master" if exp >= 7 else ("Certified" if exp >= 3 else "Apprentice")
 
-            profile = db.query(models.WorkerProfile).filter_by(user_id=user.id).first()
+            profile = profiles_by_uid.get(user.id)
             if not profile:
                 profile = models.WorkerProfile(
                     user_id=user.id,
@@ -590,10 +645,11 @@ def seed_workers():
                     lng=w["lng"],
                     availability="available",
                     verification_status="verified",
+                    gate_pass_code=make_gate_pass_code(user.id),
                     id_proof_no=w["id_proof"],
                     rating_sum=w["rating_sum"],
                     rating_count=w["rating_count"],
-                    jobs_done=w["jobs_done"]
+                    jobs_done=w["jobs_done"],
                 )
                 db.add(profile)
                 created_count += 1
@@ -607,8 +663,10 @@ def seed_workers():
                     profile.skill_level = skill_level
                 if not profile.zone:
                     profile.zone = zone
+                if not profile.gate_pass_code:
+                    profile.gate_pass_code = make_gate_pass_code(user.id)
 
-            if not db.query(models.WelfareRecord).filter_by(worker_id=user.id).first():
+            if user.id not in welfare_uids:
                 db.add(models.WelfareRecord(
                     worker_id=user.id,
                     eshram_id=f"ES-100{user.id:04d}",
@@ -618,7 +676,10 @@ def seed_workers():
                 ))
 
         db.commit()
-        print(f"Successfully processed {len(WORKERS_DATA)} workers. Created {created_count} new worker profiles.")
+        if created_count or synced_pw_count:
+            print(
+                f"Demo workers synced ({len(WORKERS_DATA)} total, created={created_count}, passwords_synced={synced_pw_count})."
+            )
     finally:
         db.close()
 

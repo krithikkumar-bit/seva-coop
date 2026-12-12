@@ -429,7 +429,7 @@ export default function MyBookings() {
                       )}
                     </p>
 
-                    {b.status === "ACCEPTED" && b.checkin_otp && (
+                    {["PENDING", "ACCEPTED"].includes(b.status) && b.checkin_otp && (
                       <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs text-sky-900">
                         <KeyRound className="h-3.5 w-3.5 text-sky-700 shrink-0" />
                         <span>{tr("Check-In OTP")}: <strong className="font-mono text-sm tracking-widest">{b.checkin_otp}</strong></span>

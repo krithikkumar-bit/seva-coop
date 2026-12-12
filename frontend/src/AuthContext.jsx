@@ -71,7 +71,7 @@ export function AuthProvider({ children }) {
   const logout = () => {
     const token = localStorage.getItem("token");
     if (token) {
-      api.post("/auth/logout").catch(() => {});
+      api.post("/auth/logout", {}, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
     }
     localStorage.removeItem("token");
     localStorage.removeItem("user");
